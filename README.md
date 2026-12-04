@@ -40,18 +40,35 @@ Needs: a VPS with Docker, and a domain (e.g. `boards.myschool.in`) with an A rec
 
 ```bash
 git clone <this repo> nodeguard && cd nodeguard/deploy
-cp .env.example .env      # set DOMAIN and NODEGUARD_ADMIN_PASSWORD
+cp .env.example .env      # set DOMAIN, NODEGUARD_ADMIN_EMAIL and the Google client
 docker compose up -d
 ```
 
-Open `https://boards.myschool.in` and sign in as `admin` with the password from `.env`. Caddy gets the HTTPS certificate automatically. Back up `deploy/data/` (database + uploaded files).
+Open `https://boards.myschool.in` and click **Sign in with Google** with the `NODEGUARD_ADMIN_EMAIL` account (there is no password login). Caddy gets the HTTPS certificate automatically. Back up `deploy/data/` (database + uploaded files).
 
 Without Docker you need Node.js 22.13 or newer: `cd server && npm install && npm start`, with any reverse proxy for HTTPS (see `deploy/nodeguard.service`).
 
 **First steps in the dashboard**
-1. **Classes**: create one class per section, e.g. `10-A, 10-B, 10-C, 10-D` (comma-separated in one go).
-2. **Settings → Handler PIN**: note the PIN. Handlers type it on each board during setup.
-3. **Board app**: upload the APK once (see below). After that, boards download it from `<server>/app`.
+1. **Classes**: click **New section** and type `10-A, 10-B, 10-C, 10-D` (or `10-Red, 10-Purple`). Sections that start with a class number go into a **Class 10** group automatically. Use **New group** for others (e.g. Labs), and **Edit** to move a section.
+2. **Settings → Board brands**: add the panel brands the school has (brands typed during setup are added automatically).
+3. **Settings → Handler PIN**: note the PIN. Handlers type it on each board during setup.
+4. **Board app**: upload the APK once (see below). After that, boards download it from `<server>/app`.
+
+### Google sign-in (the only way to sign in)
+
+The dashboard has no username/password login. Handlers click **Sign in with Google**; only Google accounts listed under **Settings → Handlers** get in (only `@gmail.com` accounts for now). The main admin is set by `NODEGUARD_ADMIN_EMAIL` and is always kept as a handler.
+
+One-time Google Cloud setup (already done for boards.gispilibhit.com):
+1. [Google Cloud Console](https://console.cloud.google.com/) → new project → **Google Auth Platform → Get started**: app name, support email, audience **External**, **Create**, then **Audience → Publish app**.
+2. **Clients → Create client** → *Web application* → *Authorized redirect URIs*: `https://<your server>/api/auth/google/callback`. Copy the Client ID and secret.
+3. On the server: `node tools/handler.mjs google <client-id> <client-secret> gmail.com` (or set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_DOMAIN`).
+
+**Server tool (over SSH), also the way back in if Google sign-in ever breaks:**
+```bash
+cd /opt/nodeguard-boards/app
+sudo -u ngboards NODEGUARD_DATA=/opt/nodeguard-boards/data /opt/node22/bin/node tools/handler.mjs list
+#   … add you@gmail.com | remove you@gmail.com | google <id> <secret> [domain] | google-domain gispilibhit.edu.in
+```
 
 ## 2. Build the board app (APK)
 
@@ -73,7 +90,7 @@ The release build is signed with this computer's debug key (`~/.android/debug.ke
 1. On the board, open the web browser and go to **boards.gispilibhit.com/app**. Tap the downloaded file and install it (allow "unknown apps" if asked). No internet in the browser? Use **Settings → Download board app** in the dashboard and copy the file to a pendrive.
 2. Open **Gyan Smart Class**. The setup wizard starts.
 3. **Connect**: type the **handler PIN** (dashboard → Settings). Too many wrong PINs block setup from that network for 15 minutes.
-4. **Board**: type the **Board ID** (e.g. `BRD-0042`), an optional location, and pick the **Class**.
+4. **Board**: type the **Board ID** (e.g. `BRD-0042`), choose the **brand** (or *Other…* and type it), an optional location, and pick the **section** (listed under its group).
    - If that ID already exists (the board was reset or repaired), the wizard shows the existing board and lets you **replace** it. History, class and rules are kept.
 5. **Permissions**: tap each button until everything shows ✓:
    - App usage access, Website filter (tap OK on the VPN prompt), Keep running.
@@ -95,7 +112,7 @@ This grants every permission silently, makes the filter a locked always-on VPN (
 
 ## 4. Day-to-day use
 
-- **Web filter**: choose *All boards*, a class or one board. Then add sites (paste full links if you like), or use the quick presets (Social media, Video, Gaming, Adult, AI tools). **Exception** unblocks a site for that class or board only. Rules apply instantly.
+- **Web filter**: choose *All boards*, a group (e.g. Class 10, all its sections), one section or one board. The most specific rule wins: All boards → Group → Section → Board. Then add sites (paste full links if you like), or use the quick presets (Social media, Video, Gaming, AI tools). **Exception** unblocks a site for that class or board only. Rules apply instantly.
 - **Content**: upload, then **Send to…** classes or boards, into a folder such as `Science/Chapter 3`. Delivery progress is shown per board. **Remove** deletes the file from the boards. **Open now** opens a file full screen on chosen boards immediately.
 - **Teachers upload from their phone**: in **Gyan Smart Class** on the board, the teacher taps **Upload from phone** and scans the QR code (or opens `<your server>/p` and types the 8-letter code). No app is needed on the phone.
   1. They pick their name from the list. If it isn't there, they type it once and the phone remembers it.
@@ -136,7 +153,7 @@ This grants every permission silently, makes the filter a locked always-on VPN (
 ## Testing without a board
 
 ```bash
-cd server && NODEGUARD_ADMIN_PASSWORD=test1234 npm start
+cd server && npm start    # then: node tools/handler.mjs add you@gmail.com and set up Google (see above)
 # copy the enrollment code from Settings, then in another terminal:
 node tools/sim-board.mjs http://localhost:8080 <ENROLL_CODE> BRD-0001 10-A
 ```

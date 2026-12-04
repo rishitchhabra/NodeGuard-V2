@@ -214,10 +214,11 @@ function targetPicker(pre = {}) {
     ${state.boards.map((b) => `<label class="check"><input type="checkbox" data-scope="board" data-id="${b.uid}" ${pre.uid === b.uid ? 'checked' : ''}> <span class="dot ${b.online ? 'on' : ''}"></span>${esc(b.boardId)} <span class="muted small">${esc(b.className || '')} ${esc(b.location || '')}</span></label>`).join('')}
   </div><div class="pick-count" id="pickCount" aria-live="polite"></div>`;
 }
-const readTargets = (el) => $$('#targets input:checked', el).map((i) => ({ scope: i.dataset.scope, id: i.dataset.id }));
+// Ticks shown only because a group / class / "All boards" above covers them are disabled and not sent.
+const readTargets = (el) => $$('#targets input:checked:not(:disabled)', el).map((i) => ({ scope: i.dataset.scope, id: i.dataset.id }));
 /** Live "N boards selected" under a target picker, and a guard against sending to nobody. */
 function pickedUids(el) {
-  const sel = $$('#targets input:checked', el);
+  const sel = $$('#targets input:checked:not(:disabled)', el);
   const uids = new Set();
   if (sel.some((i) => i.dataset.scope === 'all')) state.boards.forEach((b) => uids.add(b.uid));
   for (const i of sel) {
@@ -228,12 +229,23 @@ function pickedUids(el) {
   return uids;
 }
 function bindPicker(el, onChange) {
+  const box = (scope, id) => $(`#targets input[data-scope="${scope}"][data-id="${id}"]`, el);
+  // Show what a tick covers: ticking a group ticks (and locks) its sections and their boards; "All boards" ticks everything.
+  // The person's own choice is remembered and comes back when the covering tick is removed.
+  const cover = (i, covered) => {
+    if (covered && !i.disabled) { i.dataset.own = i.checked ? '1' : ''; i.checked = true; i.disabled = true; }
+    else if (!covered && i.disabled) { i.checked = i.dataset.own === '1'; i.removeAttribute('data-own'); i.disabled = false; }
+    i.closest('label')?.classList.toggle('implied', covered);
+  };
   const update = () => {
-    const sel = $$('#targets input:checked', el);
-    const all = sel.some((i) => i.dataset.scope === 'all');
-    $$('#targets input:not([data-scope=all])', el).forEach((i) => { i.disabled = all; });
-    // A ticked group already covers its sections.
-    $$('#targets input[data-scope=group]', el).forEach((g) => $$(`#targets input[data-group="${g.dataset.id}"]`, el).forEach((i) => { i.disabled = all || g.checked; if (g.checked) i.checked = false; }));
+    const all = !!$('#targets input[data-scope=all]', el)?.checked;
+    $$('#targets input[data-scope=group]', el).forEach((g) => cover(g, all));
+    $$('#targets input[data-scope=class]', el).forEach((c) => cover(c, all || !!(c.dataset.group && box('group', c.dataset.group)?.checked)));
+    $$('#targets input[data-scope=board]', el).forEach((i) => {
+      const b = state.boards.find((x) => x.uid === i.dataset.id);
+      cover(i, all || !!(b?.classId && box('class', b.classId)?.checked) || !!(b?.groupId && box('group', b.groupId)?.checked));
+    });
+    const sel = $$('#targets input:checked:not(:disabled)', el);
     const uids = pickedUids(el);
     $('#pickCount', el).textContent = sel.length ? `${uids.size} board${uids.size === 1 ? '' : 's'} selected` : 'Nothing selected yet';
     onChange?.(uids);
@@ -346,7 +358,7 @@ pages.overview = async (_, seq) => {
   const filtering = state.boards.filter((b) => b.online && b.status?.filterActive).length;
   const hour = new Date().getHours();
   view.innerHTML = `
-    <div class="head"><div><h1>Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}${state.user ? ', ' + esc(state.user) : ''}</h1>
+    <div class="head"><div><h1>Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}${state.user ? ', ' + esc(state.user.split('@')[0]) : ''}</h1>
       <p class="muted">${new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })} · ${o.online} of ${o.total} boards online</p></div>
       <div class="row"><button class="btn" id="ovMsg">${ic('message')}Message boards</button><a class="btn primary" href="#/content">${ic('upload')}Send content</a></div></div>
     ${o.filterOff.length ? `<div class="banner bad" role="alert">${ic('shield')}<span><b>Web filter is OFF</b> on ${o.filterOff.map((b) => `<a href="#/board/${b.uid}">${esc(b.boardId)}</a>`).join(', ')}. Websites are not being blocked there.</span></div>` : ''}
@@ -1274,12 +1286,12 @@ pages.settings = async (_, seq) => {
       <div class="card"><h2>Handlers</h2>
         <table>${users.map((u) => `<tr><td><b>${esc(u.username)}</b></td><td class="small muted">since ${fmtTime(u.createdAt)}</td><td>${u.username === state.user ? '<span class="chip">you</span>' : `<button class="btn sm danger" data-deluser="${u.id}">Remove</button>`}</td></tr>`).join('')}</table>
         <h3 class="mt" style="margin-top:20px">Add a handler</h3>
-        <div class="row" style="align-items:flex-end"><label style="flex:1">Username<input id="nu" autocomplete="off"></label><label style="flex:1">Password <span class="hint">8+ characters</span><input id="np" type="password" autocomplete="new-password"></label><button class="btn" id="addUser">${ic('plus', 'sm')}Add</button></div>
-        <h3 class="mt" style="margin-top:20px">Change my password</h3>
-        <div class="row" style="align-items:flex-end"><label style="flex:1">Current<input id="cp" type="password" autocomplete="current-password"></label><label style="flex:1">New <span class="hint">8+ characters</span><input id="cn" type="password" autocomplete="new-password"></label><button class="btn" id="chg">Change</button></div>
+        <p class="muted small" style="margin:0 0 8px">They sign in with “Sign in with Google” using this account. Only @${esc(s.googleDomain || 'gmail.com')} accounts.</p>
+        <div class="row" style="align-items:flex-end"><label style="flex:1">Google email<input id="ge" type="email" placeholder="name@${esc(s.googleDomain || 'gmail.com')}" autocomplete="off"></label><button class="btn" id="addGoogle">${ic('plus', 'sm')}Add</button></div>
       </div>
     </div>`;
   $('#latestApk').onclick = () => download('/api/releases/latest/download');
+  $('#addGoogle').onclick = async () => { try { await api('POST', '/api/users', { googleEmail: $('#ge').value }); toast('Handler added. They can now sign in with Google.'); render(true); } catch (e) { fail(e); } };
   const saveBrands = async (list, msg) => { try { await api('PATCH', '/api/settings', { brands: list }); toast(msg); render(true); } catch (e) { fail(e); } };
   $('#addBrand').onclick = () => {
     const add = $('#newBrand').value.split(',').map((x) => x.trim()).filter(Boolean);
@@ -1295,20 +1307,19 @@ pages.settings = async (_, seq) => {
   $('#saveSrv').onclick = async () => {
     try { await api('PATCH', '/api/settings', { publicUrl: $('#url').value, retentionDays: Number($('#ret').value), teacherRetentionDays: Number($('#tret').value), uploadIntervalSec: Number($('#upl').value), strictIp: $('#strict').checked }); toast('Saved'); render(true); } catch (e) { fail(e); }
   };
-  $('#addUser').onclick = async () => { try { await api('POST', '/api/users', { username: $('#nu').value, password: $('#np').value }); toast('Handler added'); render(true); } catch (e) { fail(e); } };
   $$('[data-deluser]').forEach((b) => (b.onclick = async () => {
     const u = users.find((x) => x.id == b.dataset.deluser);
     if (!await confirmBox('Remove handler?', `<b>${esc(u?.username)}</b> will no longer be able to sign in.`, 'Remove', true)) return;
     try { await api('DELETE', '/api/users/' + b.dataset.deluser); toast('Handler removed'); render(true); } catch (e) { fail(e); }
   }));
-  $('#chg').onclick = async () => { try { await api('POST', '/api/me/password', { current: $('#cp').value, next: $('#cn').value }); toast('Password changed'); $('#cp').value = $('#cn').value = ''; } catch (e) { fail(e); } };
 };
 
 // ------------------------------------------------------------ auth
-function showLogin() {
+function showLogin(error) {
   $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden');
-  $('#loginForm [name=password]').focus();
+  $('#loginError').textContent = typeof error === 'string' ? error : '';
+  $('#googleBtn').focus();
 }
 function logout() {
   if (state.token) fetch('/api/logout', { method: 'POST', headers: { authorization: 'Bearer ' + state.token } }).catch(() => {});
@@ -1327,23 +1338,17 @@ async function start() {
   updateTeacherBadge();
   updateAppBadge();
 }
-$('#loginForm').onsubmit = async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  $('#loginError').textContent = '';
-  const btn = $('[type=submit]', f); btn.setAttribute('aria-busy', 'true');
-  try {
-    const r = await fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: f.username.value, password: f.password.value }) });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error);
-    state.token = d.token; state.user = d.username;
-    localStorage.setItem('ng_token', d.token); localStorage.setItem('ng_user', d.username);
-    f.password.value = '';
-    start();
-  } catch (err) { $('#loginError').textContent = err.message; f.password.select(); }
-  finally { btn.removeAttribute('aria-busy'); }
-};
 $('#logout').onclick = logout;
 setInterval(() => { if (state.route === 'overview' || state.route === 'boards') render(true); }, 60000); // refresh "x min ago"
 
-if (state.token) GET('/api/me').then(start).catch(showLogin); else showLogin();
+// Back from Google sign-in: the server put the session (or the reason it refused) in the URL fragment.
+{
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get('login-token')) {
+    state.token = h.get('login-token'); state.user = h.get('user') || '';
+    localStorage.setItem('ng_token', state.token); localStorage.setItem('ng_user', state.user);
+  }
+  if (h.get('login-token') || h.get('login-error')) history.replaceState(null, '', location.pathname + '#/overview');
+  if (h.get('login-error')) { state.token = null; localStorage.removeItem('ng_token'); showLogin(h.get('login-error')); }
+  else if (state.token) GET('/api/me').then(start).catch(() => showLogin()); else showLogin();
+}

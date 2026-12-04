@@ -24,16 +24,17 @@ export const PRESETS = {
     'dailymotion.com', 'vimeo.com'],
   'Gaming': ['roblox.com', 'rbxcdn.com', 'epicgames.com', 'steampowered.com', 'steamcommunity.com', 'miniclip.com',
     'poki.com', 'crazygames.com', 'friv.com', 'y8.com', 'chess.com', 'krunker.io', 'agar.io', 'slither.io'],
-  'Adult & gambling': ['pornhub.com', 'xvideos.com', 'xnxx.com', 'xhamster.com', 'onlyfans.com', 'bet365.com',
-    'dream11.com', '1xbet.com', 'stake.com'],
   'AI tools': ['chatgpt.com', 'openai.com', 'oaiusercontent.com', 'gemini.google.com', 'bard.google.com', 'aistudio.google.com',
     'claude.ai', 'anthropic.com', 'copilot.microsoft.com', 'perplexity.ai', 'deepseek.com', 'meta.ai', 'grok.com', 'x.ai',
     'poe.com', 'character.ai', 'you.com', 'chat.mistral.ai', 'kimi.ai', 'qwen.ai', 'huggingface.co'],
 };
 
-/** "10-A" → "Class 10", "Nursery B" → "Nursery", "LKG-A" → "LKG". null when the name has no section letter. */
+/** "10-A" / "10-Red" → "Class 10", "Nursery B" → "Nursery", "LKG-A" → "LKG". null when no group can be read from the name. */
 export function groupNameFor(className) {
-  const m = /^(.+?)[\s-]+([A-Za-z])$/.exec(String(className || '').trim());
+  const name = String(className || '').trim();
+  const num = /^(?:class\s*)?(\d{1,2})\s*[-\s]\s*\S/i.exec(name); // a class number then a section of any kind
+  if (num) return 'Class ' + Number(num[1]);
+  const m = /^(.+?)[\s-]+([A-Za-z])$/.exec(name);
   if (!m) return null;
   const base = m[1].trim();
   if (!/^[\w .&]+$/.test(base)) return null;

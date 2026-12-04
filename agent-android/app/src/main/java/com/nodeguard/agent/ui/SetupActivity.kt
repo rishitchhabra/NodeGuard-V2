@@ -53,7 +53,12 @@ class SetupActivity : Activity() {
     private var server = ""
     private var code = ""          // legacy enrollment code, only when passed by the laptop (adb) script
     private var pin = ""
-    private var classes = listOf<Pair<Int, String>>()
+    private class Section(val id: Int, val name: String, val group: String) {
+        val label get() = if (group.isEmpty()) name else "$group  ›  $name"
+    }
+    private var classes = listOf<Section>()
+    private var brands = listOf<String>()
+    private var brand = ""
     private var unlocked = false
     private var showManual = false
 
@@ -156,7 +161,9 @@ class SetupActivity : Activity() {
             try {
                 val r = Net.post(server, "/api/agent/setup-info", auth(JSONObject()))
                 val arr = r.optJSONArray("classes")
-                classes = (0 until (arr?.length() ?: 0)).map { arr!!.getJSONObject(it).let { c -> c.getInt("id") to c.getString("name") } }
+                classes = (0 until (arr?.length() ?: 0)).map { arr!!.getJSONObject(it).let { c -> Section(c.getInt("id"), c.getString("name"), c.optString("groupName")) } }
+                val br = r.optJSONArray("brands")
+                brands = (0 until (br?.length() ?: 0)).map { br!!.getString(it) }
                 runOnUiThread { step = Step.BOARD; render() }
             } catch (e: Exception) {
                 runOnUiThread { render(); alert(friendly(e)) }
@@ -172,10 +179,35 @@ class SetupActivity : Activity() {
         val id = input("Board ID, e.g. BRD-0042", Prefs.boardId, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
         val loc = input("Location (optional), e.g. Room 204", Prefs.location)
         val spinner = Spinner(this)
-        val names = listOf("— Choose class —") + classes.map { it.second }
+        val names = listOf("— Choose class —") + classes.map { it.label }
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+
+        // Brand: the school's list, "Other…" to type a new one. Pre-selected when Android's maker name matches.
+        val brandSpinner = Spinner(this)
+        val brandNames = listOf("— Choose brand —") + brands + "Other…"
+        brandSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, brandNames)
+        val otherBrand = input("Type the brand, e.g. Teachmint", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        val maker = (Build.MANUFACTURER + " " + Build.BRAND).lowercase()
+        val guess = brands.indexOfFirst { b -> b.length > 1 && maker.contains(b.lowercase()) }
+        val saved = brands.indexOfFirst { it.equals(brand, ignoreCase = true) }
+        when {
+            saved >= 0 -> brandSpinner.setSelection(saved + 1)
+            brand.isNotEmpty() -> { brandSpinner.setSelection(brandNames.size - 1); otherBrand.setText(brand) }
+            guess >= 0 -> brandSpinner.setSelection(guess + 1)
+            brands.isEmpty() -> brandSpinner.setSelection(brandNames.size - 1)
+        }
+        fun showOther() { otherBrand.visibility = if (brandSpinner.selectedItemPosition == brandNames.size - 1) View.VISIBLE else View.GONE }
+        brandSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, idl: Long) = showOther()
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+        showOther()
+
         c.addView(text("Board ID *", 14f, Ui.MUTED, bold = true))
         c.addView(id, lp(top = dp(6)))
+        c.addView(text("Board brand *", 14f, Ui.MUTED, bold = true), lp(top = dp(14)))
+        c.addView(brandSpinner, lp(top = dp(6)))
+        c.addView(otherBrand, lp(top = dp(6)))
         c.addView(text("Location", 14f, Ui.MUTED, bold = true), lp(top = dp(14)))
         c.addView(loc, lp(top = dp(6)))
         c.addView(text("Class", 14f, Ui.MUTED, bold = true), lp(top = dp(14)))
@@ -183,8 +215,11 @@ class SetupActivity : Activity() {
         if (classes.isEmpty()) c.addView(text("No classes on the server yet. You can create them in the dashboard and assign this board later.", 14f, Ui.WARN), lp(top = dp(6)))
         c.addView(button("Register board") {
             val boardId = id.text.toString().trim().uppercase().replace(Regex("\\s+"), "-")
-            val classId = classes.getOrNull(spinner.selectedItemPosition - 1)?.first
+            val classId = classes.getOrNull(spinner.selectedItemPosition - 1)?.id
+            val pos = brandSpinner.selectedItemPosition
+            brand = (if (pos == brandNames.size - 1) otherBrand.text.toString() else brands.getOrNull(pos - 1) ?: "").trim().replace(Regex("\\s+"), " ")
             if (boardId.length < 2) { alert("Type the Board ID"); return@button }
+            if (brand.isEmpty()) { alert(if (pos == brandNames.size - 1) "Type the board's brand" else "Choose the board's brand"); return@button }
             checkAndEnroll(boardId, loc.text.toString().trim(), classId)
         }, lp(top = dp(20)))
         c.addView(button("Back", primary = false) { step = Step.CONNECT; render() }, lp(top = dp(8)))
@@ -232,7 +267,7 @@ class SetupActivity : Activity() {
             try {
                 val info = JSONObject().put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
                     .put("androidVersion", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT).put("agentVersion", BuildConfig.VERSION_NAME)
-                val req = auth(JSONObject().put("boardId", boardId).put("location", location)
+                val req = auth(JSONObject().put("boardId", boardId).put("location", location).put("brand", brand)
                     .put("replace", replace).put("info", info))
                 if (classId != null) req.put("classId", classId)
                 if (pin != null) req.put("pin", pin)
@@ -242,7 +277,7 @@ class SetupActivity : Activity() {
                 Prefs.key = r.getString("key")
                 Prefs.boardId = r.optString("boardId", boardId)
                 Prefs.location = location
-                Prefs.className = classes.firstOrNull { it.first == classId }?.second ?: ""
+                Prefs.className = classes.firstOrNull { it.id == classId }?.name ?: ""
                 Prefs.pinHash = r.optString("pinHash")
                 Prefs.contentVersion = ""
                 runOnUiThread {

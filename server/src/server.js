@@ -28,37 +28,32 @@ const db = openDb(path.join(DATA, 'nodeguard.db'));
 const rand = (n = 32) => crypto.randomBytes(n).toString('base64url');
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
-function hashPassword(pw) {
-  const salt = crypto.randomBytes(16);
-  return `scrypt$${salt.toString('hex')}$${crypto.scryptSync(pw, salt, 32).toString('hex')}`;
-}
-function verifyPassword(pw, stored) {
-  const [, saltHex, hashHex] = String(stored).split('$');
-  if (!saltHex || !hashHex) return false;
-  const h = crypto.scryptSync(String(pw), Buffer.from(saltHex, 'hex'), 32);
-  return crypto.timingSafeEqual(h, Buffer.from(hashHex, 'hex'));
-}
 function enrollCode() {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   return Array.from(crypto.randomBytes(10), (b) => abc[b % abc.length]).join('');
 }
 
-if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
-  const pw = process.env.NODEGUARD_ADMIN_PASSWORD || rand(12);
-  db.prepare('INSERT INTO users(username, pass_hash, created_at) VALUES(?, ?, ?)').run('admin', hashPassword(pw), Date.now());
-  if (!process.env.NODEGUARD_ADMIN_PASSWORD) {
-    fs.writeFileSync(path.join(DATA, 'initial-admin-password.txt'), `username: admin\npassword: ${pw}\n`, { mode: 0o600 });
-    console.log(`\n  First run: dashboard login is  admin / ${pw}\n  (also saved to ${path.join(DATA, 'initial-admin-password.txt')})\n`);
+// Handlers sign in with Google only. NODEGUARD_ADMIN_EMAIL is always kept as a handler (first run, and recovery).
+const ADMIN_EMAIL = String(process.env.NODEGUARD_ADMIN_EMAIL || '').trim().toLowerCase();
+if (ADMIN_EMAIL) db.prepare("INSERT OR IGNORE INTO users(username, pass_hash, created_at) VALUES(?, 'google', ?)").run(ADMIN_EMAIL, Date.now());
+if (db.prepare("SELECT 1 FROM users WHERE pass_hash = 'google'").get()) {
+  // Password sign-in is gone: remove the old username/password handlers and their sessions.
+  for (const u of db.prepare("SELECT username FROM users WHERE pass_hash != 'google'").all()) {
+    db.prepare('DELETE FROM sessions WHERE username = ?').run(u.username);
+    db.prepare('DELETE FROM users WHERE username = ?').run(u.username);
+    db.audit('system', 'user_removed', u.username, 'password sign-in turned off');
   }
+} else {
+  console.log('\n  No handler yet. Set NODEGUARD_ADMIN_EMAIL=you@gmail.com, or run: node tools/handler.mjs add you@gmail.com\n');
 }
 if (!db.getSetting('enroll_code')) db.setSetting('enroll_code', enrollCode());
 // One-time: put existing classes like 10-A under a "Class 10" group.
-if (db.getSetting('groups_migrated') !== '1') {
+if (db.getSetting('groups_migrated_v2') !== '1') {
   for (const c of db.prepare('SELECT * FROM classes WHERE group_id IS NULL').all()) {
     const gid = groupIdFor(c.name);
     if (gid) db.prepare('UPDATE classes SET group_id = ? WHERE id = ?').run(gid, c.id);
   }
-  db.setSetting('groups_migrated', '1');
+  db.setSetting('groups_migrated_v2', '1');
 }
 if (!db.getSetting('agent_pin')) db.setSetting('agent_pin', String(crypto.randomInt(100000, 999999)));
 
@@ -242,40 +237,129 @@ const route = (method, pattern, handler, opts = {}) => {
 // ---- public / auth
 route('GET', '/api/health', () => ({ ok: true, time: Date.now() }), { auth: 'none' });
 
-route('POST', '/api/login', async ({ req }) => {
-  if (rateLimited('login:' + clientIp(req), 10, 10 * 60_000)) throw new HttpError(429, 'Too many attempts, wait a few minutes');
-  const { username, password } = await readJson(req);
-  const u = db.prepare('SELECT * FROM users WHERE username = ?').get(String(username || ''));
-  if (!u || !verifyPassword(password || '', u.pass_hash)) throw new HttpError(401, 'Wrong username or password');
+route('POST', '/api/login', () => { throw new HttpError(410, 'Password sign-in is turned off. Use “Sign in with Google”.'); }, { auth: 'none' });
+
+// ---- Sign in with Google (OpenID Connect, authorization code + PKCE). No dependencies: the ID token's
+// RS256 signature is checked against Google's published keys. Only emails added as handlers get in.
+const GOOGLE_PASS = 'google';   // pass_hash marker: this handler signs in with Google, never with a password
+const G = {
+  auth: process.env.GOOGLE_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth',
+  token: process.env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token',
+  jwks: process.env.GOOGLE_JWKS_URL || 'https://www.googleapis.com/oauth2/v3/certs',
+  issuers: process.env.GOOGLE_ISSUER ? [process.env.GOOGLE_ISSUER] : ['https://accounts.google.com', 'accounts.google.com'],
+};
+// Set once with tools/handler.mjs (or GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_DOMAIN); not editable from the dashboard.
+const googleCfg = () => ({
+  id: db.getSetting('google_client_id', '') || process.env.GOOGLE_CLIENT_ID || '',
+  secret: db.getSetting('google_client_secret', '') || process.env.GOOGLE_CLIENT_SECRET || '',
+  domain: db.getSetting('google_domain', '') || process.env.GOOGLE_DOMAIN || 'gmail.com',
+});
+const googleRedirect = (req) => publicUrl(req) + '/api/auth/google/callback';
+const pendingGoogle = new Map(); // state -> { verifier, nonce, exp }
+setInterval(() => { const now = Date.now(); for (const [k, v] of pendingGoogle) if (v.exp < now) pendingGoogle.delete(k); }, 60_000).unref();
+let jwksCache = { keys: [], exp: 0 };
+async function googleKey(kid) {
+  if (Date.now() > jwksCache.exp || !jwksCache.keys.some((k) => k.kid === kid)) {
+    const r = await fetch(G.jwks);
+    if (!r.ok) throw new Error('Could not load Google keys');
+    const age = Number(/max-age=(\d+)/.exec(r.headers.get('cache-control') || '')?.[1] || 3600);
+    jwksCache = { keys: (await r.json()).keys || [], exp: Date.now() + Math.min(age, 86400) * 1000 };
+  }
+  const jwk = jwksCache.keys.find((k) => k.kid === kid);
+  if (!jwk) throw new Error('Unknown Google key');
+  return crypto.createPublicKey({ key: jwk, format: 'jwk' });
+}
+const b64json = (part) => JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+async function verifyGoogleIdToken(idToken, clientId, nonce) {
+  const [h, p, sig] = String(idToken || '').split('.');
+  if (!h || !p || !sig) throw new Error('Malformed ID token');
+  const head = b64json(h), claims = b64json(p);
+  if (head.alg !== 'RS256') throw new Error('Unexpected token algorithm');
+  const ok = crypto.verify('RSA-SHA256', Buffer.from(h + '.' + p), await googleKey(head.kid), Buffer.from(sig, 'base64url'));
+  if (!ok) throw new Error('Bad token signature');
+  const now = Date.now() / 1000;
+  if (!G.issuers.includes(claims.iss)) throw new Error('Wrong token issuer');
+  if (claims.aud !== clientId) throw new Error('Token is for another app');
+  if (!(claims.exp > now - 60)) throw new Error('Token expired');
+  if (claims.nonce !== nonce) throw new Error('Token nonce mismatch');
+  return claims;
+}
+function loginRedirect(res, frag) {
+  res.writeHead(302, { location: '/#' + frag, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+  res.end();
+}
+
+route('GET', '/api/auth/config', () => ({ google: !!(googleCfg().id && googleCfg().secret) }), { auth: 'none' });
+
+route('GET', '/api/auth/google/start', ({ req, res }) => {
+  const cfg = googleCfg();
+  if (!cfg.id || !cfg.secret) return loginRedirect(res, 'login-error=' + encodeURIComponent('Google sign-in is not set up yet'));
+  if (rateLimited('gstart:' + clientIp(req), 30, 10 * 60_000)) return loginRedirect(res, 'login-error=' + encodeURIComponent('Too many attempts, wait a few minutes'));
+  const state = rand(), verifier = rand() + rand(), nonce = rand();
+  pendingGoogle.set(state, { verifier, nonce, exp: Date.now() + 10 * 60_000 });
+  const q = new URLSearchParams({
+    client_id: cfg.id, redirect_uri: googleRedirect(req), response_type: 'code', scope: 'openid email profile',
+    state, nonce, prompt: 'select_account',
+    code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+  });
+  if (cfg.domain && cfg.domain !== 'gmail.com') q.set('hd', cfg.domain); // Workspace domain hint (still checked below)
+  res.writeHead(302, { location: G.auth + '?' + q, 'cache-control': 'no-store' });
+  res.end();
+}, { auth: 'none', raw: true });
+
+route('GET', '/api/auth/google/callback', async ({ req, res, query }) => {
+  const fail = (msg, detail) => {
+    db.audit('google:' + clientIp(req), 'login_denied', detail || '', msg);
+    loginRedirect(res, 'login-error=' + encodeURIComponent(msg));
+  };
+  const p = pendingGoogle.get(query.get('state') || '');
+  pendingGoogle.delete(query.get('state') || '');
+  if (query.get('error')) return loginRedirect(res, 'login-error=' + encodeURIComponent('Google sign-in was cancelled'));
+  if (!p || p.exp < Date.now()) return loginRedirect(res, 'login-error=' + encodeURIComponent('Sign-in took too long. Try again.'));
+  const cfg = googleCfg();
+  let claims;
+  try {
+    const r = await fetch(G.token, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ code: query.get('code') || '', client_id: cfg.id, client_secret: cfg.secret, redirect_uri: googleRedirect(req), grant_type: 'authorization_code', code_verifier: p.verifier }),
+    });
+    const t = await r.json().catch(() => ({}));
+    if (!r.ok || !t.id_token) throw new Error(t.error_description || t.error || 'token exchange failed');
+    claims = await verifyGoogleIdToken(t.id_token, cfg.id, p.nonce);
+  } catch (e) {
+    console.error('Google sign-in:', e.message);
+    return fail('Google sign-in failed. Check the Client ID and secret in Settings.', e.message);
+  }
+  const email = String(claims.email || '').toLowerCase();
+  if (!email || claims.email_verified !== true) return fail('This Google account has no verified email.', email);
+  const domain = cfg.domain.trim().toLowerCase();
+  if (domain && !email.endsWith('@' + domain)) return fail(`Only @${domain} Google accounts can sign in.`, email);
+  const u = db.prepare('SELECT * FROM users WHERE username = ?').get(email);
+  if (!u || u.pass_hash !== GOOGLE_PASS) return fail(`${email} is not a handler. Ask an admin to add it in Settings → Handlers.`, email);
   const token = rand();
   db.prepare('INSERT INTO sessions(token_hash, username, expires_at) VALUES(?, ?, ?)').run(sha256(token), u.username, Date.now() + SESSION_TTL);
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-  db.audit(u.username, 'login', '', clientIp(req));
-  return { token, username: u.username };
-}, { auth: 'none' });
+  db.audit(u.username, 'login', 'Google', clientIp(req));
+  loginRedirect(res, 'login-token=' + token + '&user=' + encodeURIComponent(u.username));
+}, { auth: 'none', raw: true });
 
 route('POST', '/api/logout', ({ token }) => { db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token)); return { ok: true }; });
 route('GET', '/api/me', ({ user }) => ({ username: user }));
 
-route('POST', '/api/me/password', async ({ req, user }) => {
-  const { current, next } = await readJson(req);
-  const u = db.prepare('SELECT * FROM users WHERE username = ?').get(user);
-  if (!verifyPassword(current || '', u.pass_hash)) throw bad('Current password is wrong');
-  if (String(next || '').length < 8) throw bad('New password must be at least 8 characters');
-  db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(hashPassword(next), u.id);
-  db.audit(user, 'password_changed', user);
-  return { ok: true };
-});
-
 route('GET', '/api/users', () => db.prepare('SELECT id, username, created_at AS createdAt FROM users ORDER BY id').all());
 route('POST', '/api/users', async ({ req, user }) => {
-  const { username, password } = await readJson(req);
-  if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username || '')) throw bad('Username: 3-32 letters, digits, . _ -');
-  if (String(password || '').length < 8) throw bad('Password must be at least 8 characters');
-  try { db.prepare('INSERT INTO users(username, pass_hash, created_at) VALUES(?, ?, ?)').run(username, hashPassword(password), Date.now()); }
-  catch { throw bad('Username already exists'); }
-  db.audit(user, 'user_added', username);
-  return { ok: true };
+  const { googleEmail } = await readJson(req);
+  if (googleEmail !== undefined) {
+    const email = String(googleEmail).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(email)) throw bad('Type a valid Google email address');
+    const domain = googleCfg().domain.trim().toLowerCase();
+    if (domain && !email.endsWith('@' + domain)) throw bad(`Only @${domain} Google accounts are allowed`);
+    try { db.prepare('INSERT INTO users(username, pass_hash, created_at) VALUES(?, ?, ?)').run(email, GOOGLE_PASS, Date.now()); }
+    catch { throw bad('This handler already exists'); }
+    db.audit(user, 'user_added', email, 'Google sign-in');
+    return { ok: true };
+  }
+  throw bad('Type the Google email of the new handler');
 });
 route('DELETE', '/api/users/:id', ({ params, user }) => {
   const u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
@@ -1251,6 +1335,7 @@ route('GET', '/api/settings', ({ req }) => ({
   enrollCode: db.getSetting('enroll_code'),
   agentPin: db.getSetting('agent_pin'),
   brands: getBrands(),
+  googleDomain: googleCfg().domain,
   strictIp: db.getSetting('strict_ip', '0') === '1',
   retentionDays: Number(db.getSetting('retention_days', '365')),
   teacherRetentionDays: Number(db.getSetting('teacher_retention_days', '90')),

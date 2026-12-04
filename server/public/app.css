@@ -310,3 +310,11 @@ table.classes td.indent { padding-left: 34px; position: relative; }
 table.classes td.indent::before { content: ""; position: absolute; left: 18px; top: 0; bottom: 50%; width: 9px; border-left: 1px solid var(--line, rgba(127, 127, 127, .35)); border-bottom: 1px solid var(--line, rgba(127, 127, 127, .35)); }
 .pick label.check.sub { padding-left: 26px; }
 .chip .link { padding: 0; margin-left: 2px; line-height: 0; vertical-align: middle; }
+
+/* Google sign-in */
+.btn.google { justify-content: center; gap: 10px; background: #fff; color: #1f1f1f; border: 1px solid #dadce0; font-weight: 600; text-decoration: none; }
+.btn.google:hover { background: #f8faff; }
+.login-card .or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; margin: 14px 0 2px; }
+.login-card .or::before, .login-card .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.pick label.check.implied { opacity: .75; }
+.pick label.check.implied input { accent-color: var(--muted); }

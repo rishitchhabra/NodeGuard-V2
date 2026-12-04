@@ -21,7 +21,7 @@ android {
         minSdk = 21          // Android 5.0+ : covers old and new interactive panels
         targetSdk = 34
         versionCode = buildNumber
-        versionName = (findProperty("versionName") as String?) ?: "2.2.0"   // change this by hand for each release you announce
+        versionName = (findProperty("versionName") as String?) ?: "2.3.0"   // change this by hand for each release you announce
         // The school server is built into the APK, so no setup file is needed. Override with -PserverUrl=https://...
         val serverUrl = (findProperty("serverUrl") as String?) ?: "https://boards.gispilibhit.com"
         buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")

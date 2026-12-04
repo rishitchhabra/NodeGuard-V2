@@ -4,7 +4,10 @@ services:
     build: ../server
     restart: unless-stopped
     environment:
-      - NODEGUARD_ADMIN_PASSWORD=${NODEGUARD_ADMIN_PASSWORD:-}
+      - NODEGUARD_ADMIN_EMAIL=${NODEGUARD_ADMIN_EMAIL:-}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+      - GOOGLE_DOMAIN=${GOOGLE_DOMAIN:-gmail.com}
       - PUBLIC_URL=https://${DOMAIN}
       - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-4096}
     volumes:
