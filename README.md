@@ -9,7 +9,7 @@ One dashboard to manage every smart board in the school, whatever the brand or A
 | **Website blocking** | Per school, per class, per board. Changes reach boards in under a second. |
 | **Monitoring & audit** | Current app (live), app usage history with time, screen on/off, apps installed/removed, USB drives, files opened/created/deleted, blocked-site attempts, tamper alerts. CSV export. |
 | **Remote content** | Upload once, send to classes (e.g. 10-A … 10-D) or single boards into subject folders. Downloads resume if Wi-Fi drops and are checksum-verified. |
-| **Teacher access** | **Gyan Smart Class** app: big subject tiles, NEW badges, one tap to open, works offline. Plus **Open now** from the dashboard. |
+| **Teacher access** | **Gyan Smart Class** app: a desktop of subject folders and file icons, NEW badges, one tap to open, works offline. Plus **Open now** from the dashboard. |
 | **Light** | One small background service, DNS-only filter, no Google services needed. Only dependency: OkHttp. |
 
 ```
@@ -113,7 +113,8 @@ This grants every permission silently, makes the filter a locked always-on VPN (
 ## 4. Day-to-day use
 
 - **Web filter**: choose *All boards*, a group (e.g. Class 10, all its sections), one section or one board. The most specific rule wins: All boards → Group → Section → Board. Then add sites (paste full links if you like), or use the quick presets (Social media, Video, Gaming, AI tools). **Exception** unblocks a site for that class or board only. Rules apply instantly.
-- **Content**: upload, then **Send to…** classes or boards, into a folder such as `Science/Chapter 3`. Delivery progress is shown per board. **Remove** deletes the file from the boards. **Open now** opens a file full screen on chosen boards immediately.
+- **Subjects** (*Classes → a group → Subjects*): the group's master subject list. Every subject is taught in every section; pick a section and click subjects across to **un-map** the exceptions, then **Save**. Each mapped subject is a folder on that section's boards, even while empty.
+- **Content**: choose the class (a whole group or some sections), the **subject** and optionally a **folder**, drop the files, **Upload & send**. There is no separate library. Browse **By class** (subjects → folders → files, with delivery status, *New folder*, *Rename*, *Delete folder*, *Open now*) or **By board** (exactly what one board has, including the teachers' phone uploads).
 - **Teachers upload from their phone**: in **Gyan Smart Class** on the board, the teacher taps **Upload from phone** and scans the QR code (or opens `<your server>/p` and types the 8-letter code). No app is needed on the phone.
   1. They pick their name from the list. If it isn't there, they type it once and the phone remembers it.
   2. They upload files (up to 500 MB each; change it with `PHONE_MAX_UPLOAD_MB`).

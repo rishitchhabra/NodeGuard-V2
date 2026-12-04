@@ -1,6 +1,8 @@
 package com.nodeguard.agent.ui
 
 import android.app.Activity
+import android.graphics.Canvas
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -36,7 +38,7 @@ import java.lang.ref.WeakReference
 class ContentActivity : Activity() {
 
     private sealed class Tile {
-        data class Folder(val name: String, val path: String, val count: Int, val newCount: Int) : Tile()
+        data class Folder(val name: String, val path: String, val count: Int, val newCount: Int, val subject: Boolean = false) : Tile()
         data class File(val e: Entry) : Tile()
         /** A button-like tile (e.g. "Upload from phone"). */
         data class Action(val name: String, val sub: String, val badge: String, val color: Int, val run: () -> Unit) : Tile()
@@ -55,6 +57,7 @@ class ContentActivity : Activity() {
     private lateinit var updateBtn: android.widget.Button
     private var path = ""
     private var tiles = listOf<Tile>()
+    private var shownPath: String? = null
     private val cm by lazy { ContentManager.get(this) }
     private val onChange: () -> Unit = { refresh() }
 
@@ -117,9 +120,9 @@ class ContentActivity : Activity() {
         val frame = FrameLayout(this)
         grid = GridView(this).apply {
             numColumns = GridView.AUTO_FIT
-            columnWidth = dp(210)
+            columnWidth = dp(176)
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(18); verticalSpacing = dp(18)
+            horizontalSpacing = dp(12); verticalSpacing = dp(20)
             setPadding(dp(24), dp(12), dp(24), dp(24)); clipToPadding = false
             adapter = TileAdapter()
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) // tiles draw their own press ripple
@@ -182,12 +185,13 @@ class ContentActivity : Activity() {
             else -> buildTiles(all)
         }
         (grid.adapter as BaseAdapter).notifyDataSetChanged()
+        if (path != shownPath) { shownPath = path; grid.post { grid.setSelection(0); grid.scrollTo(0, 0) } } // a new folder starts at the top
         empty.visibility = if (tiles.isEmpty()) View.VISIBLE else View.GONE
         empty.text = when {
             path == TEACHERS && teachers == null -> "Loading teachers' folders…"
             path.startsWith(TEACHERS) && teachersError != null -> "Can't load teachers' folders\n\n$teachersError"
             path == TEACHERS -> "No teacher has uploaded yet\n\nGo back and tap “Upload from phone”."
-            else -> "This folder is empty"
+            else -> "Nothing here yet\n\nFiles the school sends to this folder appear here."
         }
         back.visibility = if (path.isEmpty()) View.GONE else View.VISIBLE
         renderCrumbs()
@@ -237,6 +241,8 @@ class ContentActivity : Activity() {
         val folders = LinkedHashMap<String, MutableList<Entry>>()
         val files = ArrayList<Entry>()
         val prefix = if (path.isEmpty()) "" else "$path/"
+        // Subjects and folders come from the school's set-up, so they show even before any file arrives.
+        for (d in cm.dirs) if (d.startsWith(prefix) && d.length > prefix.length) folders.getOrPut(d.removePrefix(prefix).substringBefore('/')) { mutableListOf() }
         for (e in all) {
             when {
                 e.folder == path -> files += e
@@ -254,9 +260,10 @@ class ContentActivity : Activity() {
             val tf = teachers?.sumOf { it.second.size } ?: 0
             out += Tile.Folder("Teachers", TEACHERS, tf, 0)
         }
-        folders.keys.sortedBy { it.lowercase() }.forEach { name ->
+        val subjects = cm.dirs.filter { !it.contains('/') }.toSet()
+        folders.keys.sortedWith(compareBy<String> { it.lowercase() }).forEach { name ->
             val list = folders.getValue(name)
-            out += Tile.Folder(name, prefix + name, list.size, list.count { it.isNew })
+            out += Tile.Folder(name, prefix + name, list.size, list.count { it.isNew }, subject = path.isEmpty() && name in subjects)
         }
         files.sortedByDescending { it.assignedAt }.forEach { out += Tile.File(it) }
         return out
@@ -319,36 +326,92 @@ class ContentActivity : Activity() {
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
             val t = tiles[position]
-            val box = column(16).apply {
+            // Like a desktop: a big icon with its name underneath, no card. The whole cell is the touch target.
+            val box = column(10).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                background = pressable(Color.WHITE, dp(18), 0xFFE2E8F0.toInt())
-                minimumHeight = dp(210)
-                elevation = dp(2).toFloat()
+                background = pressable(Color.TRANSPARENT, dp(16))
+                minimumHeight = dp(196)
             }
-            val (badge, color, title, sub, isNew) = when (t) {
-                is Tile.Folder -> Quint(if (t.path == NEW) "★" else t.name.take(1).uppercase(), if (t.path == NEW) 0xFFD97706.toInt() else colorFor(t.name),
-                    t.name, "${t.count} file${if (t.count == 1) "" else "s"}", t.newCount > 0 && t.path != NEW)
-                is Tile.File -> Quint(ext(t.e.name), typeColor(t.e.name), t.e.name, sizeText(t.e.size), t.e.isNew)
-                is Tile.Action -> Quint(t.badge, t.color, t.name, t.sub, false)
-                is Tile.Remote -> Quint(ext(t.f.optString("name")), typeColor(t.f.optString("name")), t.f.optString("name"), sizeText(t.f.optLong("size")), false)
+            val (title, sub, isNew) = when (t) {
+                is Tile.Folder -> Triple(t.name, if (t.count == 0) "Empty" else "${t.count} file${if (t.count == 1) "" else "s"}", t.newCount > 0 && t.path != NEW)
+                is Tile.File -> Triple(t.e.name, sizeText(t.e.size), t.e.isNew)
+                is Tile.Action -> Triple(t.name, t.sub, false)
+                is Tile.Remote -> Triple(t.f.optString("name"), sizeText(t.f.optLong("size")), false)
             }
-            val icon = text(badge, if (badge.length > 2) 22f else 40f, Color.WHITE, bold = true).apply {
-                gravity = Gravity.CENTER
-                background = rounded(color, dp(if (t is Tile.Folder) 18 else 12))
+            val icon = when (t) {
+                is Tile.Folder -> IconView(this@ContentActivity, IconView.FOLDER,
+                    when { t.path == NEW -> 0xFFD97706.toInt(); t.path == TEACHERS -> 0xFF7C3AED.toInt(); t.subject -> colorFor(t.name); else -> 0xFFE8A915.toInt() },
+                    when { t.path == NEW -> "★"; t.path == TEACHERS -> PERSON; t.subject -> t.name.take(1).uppercase(); else -> "" })
+                is Tile.File -> IconView(this@ContentActivity, IconView.FILE, typeColor(t.e.name), ext(t.e.name))
+                is Tile.Remote -> IconView(this@ContentActivity, IconView.FILE, typeColor(t.f.optString("name")), ext(t.f.optString("name")))
+                is Tile.Action -> IconView(this@ContentActivity, IconView.ACTION, t.color, t.badge)
             }
             val iconWrap = FrameLayout(this@ContentActivity)
-            iconWrap.addView(icon, FrameLayout.LayoutParams(dp(96), dp(96), Gravity.CENTER))
+            iconWrap.addView(icon, FrameLayout.LayoutParams(dp(112), dp(100), Gravity.CENTER))
             if (isNew) iconWrap.addView(text("NEW", 12f, Color.WHITE, bold = true).apply {
                 background = rounded(Ui.BAD, dp(8)); setPadding(dp(8), dp(2), dp(8), dp(2))
             }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
-            box.addView(iconWrap, LinearLayout.LayoutParams(dp(120), dp(104)))
-            box.addView(text(title, 18f, Ui.INK, bold = true).apply {
+            box.addView(iconWrap, LinearLayout.LayoutParams(dp(132), dp(108)))
+            box.addView(text(title, 17f, Ui.INK, bold = true).apply {
                 gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END
-            }, lp(top = dp(10)))
-            box.addView(text(sub, 15f, Ui.MUTED).apply { gravity = Gravity.CENTER })
+            }, lp(top = dp(6)))
+            box.addView(text(sub, 14f, Ui.MUTED).apply { gravity = Gravity.CENTER })
             box.contentDescription = when (t) { is Tile.Folder -> "Folder $title, $sub"; is Tile.Action -> "$title. $sub"; else -> "File $title, $sub" } + if (isNew) ", new" else ""
             return box
         }
+    }
+
+    /** Draws a folder, a document with a folded corner, or a round action button, like icons on a desktop. */
+    private class IconView(ctx: Context, val kind: Int, val color: Int, val label: String) : View(ctx) {
+        private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val r = android.graphics.RectF()
+        private val path = android.graphics.Path()
+        private fun darker(c: Int, f: Float) = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat(); val d = resources.displayMetrics.density
+            when (kind) {
+                FOLDER -> {
+                    val top = h * 0.14f
+                    p.color = darker(color, 0.82f)                                    // back + tab
+                    r.set(w * 0.06f, top - h * 0.08f, w * 0.44f, top + h * 0.1f); c.drawRoundRect(r, 6 * d, 6 * d, p)
+                    r.set(w * 0.06f, top, w * 0.94f, h * 0.92f); c.drawRoundRect(r, 8 * d, 8 * d, p)
+                    p.color = color                                                    // front flap
+                    r.set(w * 0.06f, top + h * 0.14f, w * 0.94f, h * 0.92f); c.drawRoundRect(r, 8 * d, 8 * d, p)
+                    p.color = 0x22FFFFFF; r.set(w * 0.06f, top + h * 0.14f, w * 0.94f, top + h * 0.24f); c.drawRect(r, p)
+                    if (label.isNotEmpty()) drawLabel(c, label, w / 2, top + h * 0.53f, if (label.length > 1) 26f else 30f)
+                }
+                FILE -> {
+                    val l = w * 0.2f; val rt = w * 0.8f; val tp = h * 0.02f; val bt = h * 0.98f; val fold = w * 0.17f
+                    path.reset(); path.moveTo(l + 6 * d, tp); path.lineTo(rt - fold, tp); path.lineTo(rt, tp + fold); path.lineTo(rt, bt - 6 * d)
+                    path.quadTo(rt, bt, rt - 6 * d, bt); path.lineTo(l + 6 * d, bt); path.quadTo(l, bt, l, bt - 6 * d); path.lineTo(l, tp + 6 * d); path.quadTo(l, tp, l + 6 * d, tp); path.close()
+                    p.color = 0x22000000; c.save(); c.translate(0f, 2 * d); c.drawPath(path, p); c.restore()  // soft shadow
+                    p.color = Color.WHITE; c.drawPath(path, p)
+                    p.style = android.graphics.Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = 0xFFCBD5E1.toInt(); c.drawPath(path, p); p.style = android.graphics.Paint.Style.FILL
+                    path.reset(); path.moveTo(rt - fold, tp); path.lineTo(rt - fold, tp + fold); path.lineTo(rt, tp + fold); path.close()
+                    p.color = 0xFFE2E8F0.toInt(); c.drawPath(path, p)                // folded corner
+                    p.color = 0xFFE2E8F0.toInt()                                        // text lines
+                    for (i in 0 until 3) { r.set(l + w * 0.1f, h * (0.24f + i * 0.1f), rt - w * (if (i == 2) 0.22f else 0.1f), h * (0.24f + i * 0.1f) + 3 * d); c.drawRoundRect(r, 2 * d, 2 * d, p) }
+                    p.color = color; r.set(l - w * 0.06f, h * 0.6f, rt - w * 0.1f, h * 0.84f); c.drawRoundRect(r, 5 * d, 5 * d, p)  // type band
+                    drawLabel(c, label, (l - w * 0.06f + rt - w * 0.1f) / 2, h * 0.72f, 15f)
+                }
+                else -> {
+                    p.color = color; c.drawCircle(w / 2, h / 2, minOf(w, h) * 0.44f, p)
+                    drawLabel(c, label, w / 2, h / 2, 36f)
+                }
+            }
+        }
+        private fun drawLabel(c: Canvas, s: String, cx: Float, cy: Float, sp: Float) {
+            p.color = Color.WHITE
+            if (s == PERSON) { // a simple white person: head + shoulders
+                val u = sp * resources.displayMetrics.density / 2.4f
+                c.drawCircle(cx, cy - u * 0.55f, u * 0.5f, p)
+                r.set(cx - u * 0.95f, cy + u * 0.1f, cx + u * 0.95f, cy + u * 1.9f); c.drawArc(r, 180f, 180f, true, p)
+                return
+            }; p.textAlign = android.graphics.Paint.Align.CENTER
+            p.typeface = android.graphics.Typeface.DEFAULT_BOLD; p.textSize = sp * resources.displayMetrics.scaledDensity
+            c.drawText(s, cx, cy - (p.descent() + p.ascent()) / 2, p)
+        }
+        companion object { const val FOLDER = 0; const val FILE = 1; const val ACTION = 2 }
     }
 
     private data class Quint(val a: String, val b: Int, val c: String, val d: String, val e: Boolean)
@@ -379,6 +442,7 @@ class ContentActivity : Activity() {
     }
 
     companion object {
+        private const val PERSON = "\u0001person"
         private const val NEW = "\u0000new"
         private const val TEACHERS = "\u0000teachers"
         /** Teachers and their files, as last fetched from the server. */

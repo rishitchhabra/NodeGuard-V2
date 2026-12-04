@@ -96,16 +96,61 @@ export function effectivePolicy(db, board) {
   return { version: sha(body), ...body };
 }
 
+/** Subjects mapped to a section: its group's master list minus the un-mapped ones, or its own list when it has no group. */
+export function sectionSubjects(db, classId) {
+  const c = classId == null ? null : db.prepare('SELECT id, group_id FROM classes WHERE id = ?').get(Number(classId));
+  if (!c) return [];
+  const rows = c.group_id
+    ? db.prepare('SELECT * FROM subjects WHERE group_id = ? AND id NOT IN (SELECT subject_id FROM subject_off WHERE class_id = ?)').all(c.group_id, c.id)
+    : db.prepare('SELECT * FROM subjects WHERE class_id = ?').all(c.id);
+  return rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+/** folder id -> "Chapter 3/Exercises" for every folder of a subject. */
+export function folderPaths(db, subjectId) {
+  const rows = db.prepare('SELECT id, parent_id, name FROM subject_folders WHERE subject_id = ?').all(subjectId);
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const out = new Map();
+  const pathOf = (id, depth = 0) => {
+    if (out.has(id)) return out.get(id);
+    const r = byId.get(id);
+    if (!r || depth > 20) return '';
+    const p = r.parent_id ? pathOf(r.parent_id, depth + 1) + '/' + r.name : r.name;
+    out.set(id, p);
+    return p;
+  };
+  for (const r of rows) pathOf(r.id);
+  return out;
+}
+
+/** Where a file sent to a subject (and optional folder) lives on the board: "Mathematics/Chapter 3". */
+export function contentPath(db, subjectId, folderId) {
+  const s = db.prepare('SELECT name FROM subjects WHERE id = ?').get(subjectId);
+  if (!s) return '';
+  return folderId ? s.name + '/' + (folderPaths(db, subjectId).get(folderId) || '') : s.name;
+}
+
 export function effectiveContent(db, board) {
+  const subjects = sectionSubjects(db, board.class_id);
+  const mapped = new Map(subjects.map((s) => [s.id, { s, folders: folderPaths(db, s.id) }]));
   const items = db.prepare(
-    `SELECT a.id AS assignmentId, a.folder, a.open_on_arrival AS openOnArrival, a.created_at AS assignedAt,
+    `SELECT a.id AS assignmentId, a.folder, a.subject_id AS subjectId, a.folder_id AS folderId, a.open_on_arrival AS openOnArrival, a.created_at AS assignedAt,
             f.id AS fileId, f.name, f.size, f.sha256, f.mime
      FROM assignments a JOIN files f ON f.id = a.file_id
      WHERE a.scope = 'all' OR (a.scope = 'group' AND a.scope_id = ?) OR (a.scope = 'class' AND a.scope_id = ?) OR (a.scope = 'board' AND a.scope_id = ?)
      ORDER BY a.id`
   ).all(groupOf(db, board), board.class_id == null ? '-' : String(board.class_id), board.uid)
-    .map((r) => ({ ...r, openOnArrival: !!r.openOnArrival }));
-  return { version: sha(items.map((i) => [i.assignmentId, i.sha256, i.folder])), items };
+    // A subject that isn't mapped to this board's section doesn't reach it.
+    .filter((r) => r.subjectId == null || mapped.has(r.subjectId))
+    .map(({ subjectId, folderId, ...r }) => {
+      const m = mapped.get(subjectId);
+      return { ...r, folder: m ? (folderId ? m.s.name + '/' + (m.folders.get(folderId) || '') : m.s.name) : r.folder, openOnArrival: !!r.openOnArrival };
+    });
+  // The folder structure the teacher sees, including empty subjects and folders.
+  const dirs = [];
+  for (const { s, folders } of mapped.values()) { dirs.push(s.name); for (const p of folders.values()) dirs.push(s.name + '/' + p); }
+  dirs.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  return { version: sha([items.map((i) => [i.assignmentId, i.sha256, i.folder]), dirs]), items, dirs };
 }
 
 /** Boards targeted by a scope (used for content status and bulk commands). */

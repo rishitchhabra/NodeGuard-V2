@@ -326,7 +326,7 @@ async function render(soft = false) {
   state.route = hash;
   const [name, ...rest] = hash.split('/');
   $$('#nav a').forEach((a) => {
-    const on = a.dataset.r === name || (name === 'board' && a.dataset.r === 'boards');
+    const on = a.dataset.r === name || (name === 'board' && a.dataset.r === 'boards') || (name === 'subjects' && a.dataset.r === 'classes');
     a.classList.toggle('active', on);
     if (on) { a.setAttribute('aria-current', 'page'); document.title = a.textContent.trim() + ' · Gyan Smart Class'; } else a.removeAttribute('aria-current');
   });
@@ -565,12 +565,13 @@ const boardTabs = {
   },
 
   async content(b, el, seq) {
-    const items = await GET(`/api/boards/${b.uid}/content`);
+    const c = await GET(`/api/boards/${b.uid}/content`);
     if (stale(seq)) return;
-    el.innerHTML = `<div class="row" style="justify-content:flex-end;margin-bottom:12px"><a class="btn" href="#/content">Send files…</a></div>
+    el.innerHTML = `<div class="row" style="justify-content:flex-end;margin-bottom:12px"><button class="btn" id="browseBoard">${ic('folder', 'sm')}Browse like a teacher</button></div>
       <div class="card flush table-wrap"><table><tr><th>File</th><th>Folder on board</th><th>Status</th></tr>
-      ${items.map((i) => `<tr><td>${esc(i.name)}<div class="muted small">${size(i.size)}</div></td><td>${esc(i.folder || '(top level)')}</td><td>${stateCell(i)}</td></tr>`).join('') ||
-        emptyRow(3, 'No content on this board yet', 'Files sent to this board or its class show up here.', 'folder')}</table></div>`;
+      ${c.items.map((i) => `<tr><td><div class="row" style="gap:10px;flex-wrap:nowrap">${fileIcon(i.name)}<div>${esc(i.name)}<div class="muted small">${size(i.size)}</div></div></div></td><td>${esc(i.folder || '(top level)')}</td><td>${stateCell(i)}</td></tr>`).join('') ||
+        emptyRow(3, 'No content on this board yet', c.dirs.length ? `Its subjects (${esc(c.dirs.filter((d) => !d.includes('/')).join(', '))}) are empty.` : 'Add subjects for its class, then upload files on the Content page.', 'folder')}</table></div>`;
+    $('#browseBoard', el).onclick = () => { state.cv = { ...(state.cv || {}), mode: 'board', board: b.uid, bpath: '' }; location.hash = '#/content'; };
   },
 
   async commands(b, el, seq) {
@@ -768,11 +769,11 @@ pages.classes = async (_, seq) => {
   const members = (c) => state.boards.filter((b) => b.classId === c.id).map((b) => `<a href="#/board/${b.uid}">${esc(b.boardId)}</a>`).join(', ') || '<span class="muted">—</span>';
   const secRow = (c, grouped) => `<tr><td${grouped ? ' class="indent"' : ''}><b>${esc(c.name)}</b><div class="muted small">${esc(c.description || '')}</div></td><td>${c.boards}</td>
       <td class="small">${members(c)}</td>
-      <td class="actions"><button class="btn sm" data-rules="class:${c.id}">${ic('shield', 'sm')}Web rules</button> <button class="btn sm" data-edit="${c.id}">Edit</button> <button class="btn sm icon danger" data-del="${c.id}" aria-label="Delete section ${esc(c.name)}" title="Delete">${ic('trash', 'sm')}</button></td></tr>`;
+      <td class="actions">${grouped && c.groupId ? '' : `<a class="btn sm" href="#/subjects/c${c.id}">${ic('folder', 'sm')}Subjects</a> `}<button class="btn sm" data-rules="class:${c.id}">${ic('shield', 'sm')}Web rules</button> <button class="btn sm" data-edit="${c.id}">Edit</button> <button class="btn sm icon danger" data-del="${c.id}" aria-label="Delete section ${esc(c.name)}" title="Delete">${ic('trash', 'sm')}</button></td></tr>`;
   const grpRow = (g) => {
     const n = g.sections.reduce((a, c) => a + c.boards, 0);
     return `<tr class="grp"><td><b>${esc(g.name)}</b><div class="muted small">${g.sections.length} section${g.sections.length === 1 ? '' : 's'}</div></td><td>${n}</td><td></td>
-      <td class="actions"><button class="btn sm" data-rules="group:${g.id}">${ic('shield', 'sm')}Group rules</button> <button class="btn sm" data-grename="${g.id}">Rename</button> <button class="btn sm icon danger" data-gdel="${g.id}" aria-label="Delete group ${esc(g.name)}" title="Delete group">${ic('trash', 'sm')}</button></td></tr>`;
+      <td class="actions"><a class="btn sm primary" href="#/subjects/${g.id}">${ic('folder', 'sm')}Subjects</a> <button class="btn sm" data-rules="group:${g.id}">${ic('shield', 'sm')}Group rules</button> <button class="btn sm" data-grename="${g.id}">Rename</button> <button class="btn sm icon danger" data-gdel="${g.id}" aria-label="Delete group ${esc(g.name)}" title="Delete group">${ic('trash', 'sm')}</button></td></tr>`;
   };
   const groups = sectionsByGroup();
   view.innerHTML = `
@@ -844,110 +845,361 @@ function reassignDialog() {
   });
 }
 
+// ------------------------------------------------------------ content: helpers shared by upload, browse and subjects
+/** "Class 10 (all sections)" + its sections, and sections without a group, as <option>s. Value: g<id> or c<id>. */
+function ownerOptions(sel) {
+  const groups = sectionsByGroup();
+  return groups.filter((g) => g.id).map((g) => `<optgroup label="${esc(g.name)}"><option value="g${g.id}" ${sel === 'g' + g.id ? 'selected' : ''}>${esc(g.name)} · all sections</option>${g.sections.map((c) => `<option value="c${c.id}" ${sel === 'c' + c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</optgroup>`).join('') +
+    (groups.find((g) => !g.id)?.sections.length ? `<optgroup label="Sections without a group">${groups.find((g) => !g.id).sections.map((c) => `<option value="c${c.id}" ${sel === 'c' + c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</optgroup>` : '');
+}
+const ownerQuery = (v) => v.startsWith('g') ? 'groupId=' + v.slice(1) : 'classId=' + v.slice(1);
+/** All folder paths of a subject: [{ id, path }] sorted, built from the flat folder list. */
+function folderList(folders) {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const pathOf = (f, d = 0) => (f.parentId && byId.get(f.parentId) && d < 20 ? pathOf(byId.get(f.parentId), d + 1) + ' / ' : '') + f.name;
+  return folders.map((f) => ({ id: f.id, path: pathOf(f) })).sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+}
+function fileIcon(name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  const kind = ext === 'pdf' ? 'pdf' : ['ppt', 'pptx', 'odp', 'key'].includes(ext) ? 'ppt' : ['doc', 'docx', 'odt', 'txt', 'rtf'].includes(ext) ? 'doc'
+    : ['xls', 'xlsx', 'ods', 'csv'].includes(ext) ? 'xls' : ['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext) ? 'vid'
+    : ['mp3', 'wav', 'm4a', 'ogg'].includes(ext) ? 'aud' : ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(ext) ? 'img' : 'gen';
+  return `<span class="ficon ${kind}" aria-hidden="true">${esc((ext || 'file').slice(0, 4).toUpperCase())}</span>`;
+}
+const deliveryCell = (d) => `<div class="small">${d.ready}/${d.boards} boards${d.failed ? ` · <span style="color:var(--bad)">${d.failed} failed</span>` : ''}</div><div class="progress" style="margin-top:4px"><span style="width:${d.boards ? (d.ready / d.boards) * 100 : 0}%"></span></div>`;
+
 // ------------------------------------------------------------ pages: content
 pages.content = async (_, seq) => {
   await loadBase();
-  const [files, asg] = await Promise.all([GET('/api/files'), GET('/api/assignments')]);
   if (stale(seq)) return;
+  const cv = state.cv || (state.cv = { owner: '', path: [], mode: 'class', board: '' });
+  const owners = ownerOptions('');
+  if (!cv.owner && state.classes.length) cv.owner = state.groups?.length ? 'g' + state.groups[0].id : 'c' + state.classes[0].id;
+  if (!state.classes.length) {
+    view.innerHTML = `<div class="head"><div><h1>Content</h1></div></div><div class="card">${emptyState('Create classes first', 'Content is uploaded into a class’s subjects. Add groups, sections and subjects on the Classes page.', 'classes', '<a class="btn primary" href="#/classes">Open Classes</a>')}</div>`;
+    return;
+  }
   view.innerHTML = `
-    <div class="head"><div><h1>Content</h1><p class="muted">Upload once, send to classes or boards. Teachers find it in the <b>Gyan Smart Class</b> app on the board.</p></div></div>
-    <div class="grid g2">
-      <div class="card"><h2>Upload</h2><div class="drop" id="drop" role="button" tabindex="0" aria-label="Upload files">${ic('upload')}<div>Drop files here or <b>choose files</b></div><div class="small">PDF, slides, Word, video, images · any size</div></div>
-        <input type="file" id="fileInput" multiple hidden><div class="uploads" id="uploads"></div></div>
-      <div class="card"><h2>How teachers get it</h2><ol class="steps small">
-        <li>Send files to a class (e.g. <b>10-A</b>) into a folder like <b>Science/Chapter 3</b>.</li>
-        <li>Every board in that class downloads them in the background, resuming if Wi-Fi drops.</li>
-        <li>The teacher taps <b>Gyan Smart Class</b> → <b>Science</b> → the file. New files show a NEW badge. Works offline.</li>
-        <li>Need it on screen right now? Use <b>Open now</b>.</li></ol></div>
+    <div class="head"><div><h1>Content</h1><p class="muted">Upload files into a class’s subjects and folders. Teachers open them as icons in <b>Gyan Smart Class</b> on the board.</p></div></div>
+    <div class="card" id="up"><h2>Upload</h2>
+      <div class="upgrid">
+        <label>Class<select id="uOwner">${ownerOptions(cv.upOwner || cv.owner)}</select></label>
+        <label>Subject<select id="uSubj"></select></label>
+        <label>Folder<select id="uFolder"></select></label>
+      </div>
+      <div id="uSections" class="chips mt"></div>
+      <div class="drop mt" id="drop" role="button" tabindex="0" aria-label="Choose files">${ic('upload')}<div>Drop files here or <b>choose files</b></div><div class="small">PDF, slides, Word, video, images · any size</div></div>
+      <input type="file" id="fileInput" multiple hidden>
+      <div class="uploads" id="uploads"></div>
+      <div class="row mt" style="justify-content:space-between"><label class="check"><input type="checkbox" id="ooa"> Open on the board as soon as it arrives</label>
+        <button class="btn primary" id="uGo" disabled>${ic('send', 'sm')}Upload &amp; send</button></div>
     </div>
-    <div class="card flush mt table-wrap"><h2>Library</h2><table><tr><th>File</th><th>Size</th><th>Uploaded</th><th>Sent to</th><th></th></tr>
-      ${files.map((f) => `<tr><td><b>${esc(f.name)}</b></td><td class="small">${size(f.size)}</td><td class="small">${fmtTime(f.uploadedAt)}<div class="muted">${esc(f.uploadedBy || '')}</div></td>
-      <td class="small">${f.assignments ? f.assignments + ' target(s)' : '<span class="muted">not sent</span>'}</td>
-      <td class="actions"><button class="btn sm primary" data-send="${f.id}">${ic('send', 'sm')}Send to…</button> <button class="btn sm" data-open="${f.id}">${ic('open', 'sm')}Open now</button>
-      <button class="btn sm icon" data-dl="${f.id}" aria-label="Download ${esc(f.name)}" title="Download">${ic('download','sm')}</button> <button class="btn sm icon danger" data-delf="${f.id}" aria-label="Delete ${esc(f.name)}" title="Delete everywhere">${ic('trash','sm')}</button></td></tr>`).join('') ||
-      emptyRow(5, 'No files uploaded yet', 'Drop a PDF, slides or a video in the upload box to start.', 'file')}</table></div>
-    <div class="card flush mt table-wrap"><h2>Sent content</h2><table><tr><th>File</th><th>To</th><th>Folder</th><th>Delivery</th><th></th></tr>
-      ${asg.map((a) => {
-        const ready = a.counts.ready || 0, failed = a.counts.failed || 0;
-        return `<tr><td>${esc(a.name)}<div class="muted small">${fmtTime(a.createdAt)} · ${esc(a.createdBy || '')}${a.openOnArrival ? ' · opens on arrival' : ''}</div></td>
-        <td>${esc(a.scopeName)}</td><td>${esc(a.folder || '(top level)')}</td>
-        <td style="min-width:160px"><div class="small">${ready}/${a.targets} on boards${failed ? ` · <span style="color:var(--bad)">${failed} failed</span>` : ''}</div>
-          <div class="progress" style="margin-top:4px"><span style="width:${a.targets ? (ready / a.targets) * 100 : 0}%"></span></div></td>
-        <td style="white-space:nowrap"><button class="btn sm" data-status="${a.id}">Details</button> <button class="btn sm danger" data-unsend="${a.id}">Remove</button></td></tr>`;
-      }).join('') || emptyRow(5, 'Nothing sent yet', 'Use “Send to…” on a file in the library.', 'send')}</table></div>`;
+    <div class="card flush mt"><div class="card-head"><div class="tabs" role="tablist">
+        <button class="tab ${cv.mode === 'class' ? 'on' : ''}" data-mode="class" role="tab">By class</button>
+        <button class="tab ${cv.mode === 'board' ? 'on' : ''}" data-mode="board" role="tab">By board</button></div>
+        <div class="row">${cv.mode === 'class' ? `<select id="bOwner" aria-label="Class">${owners.replace(`value="${cv.owner}"`, `value="${cv.owner}" selected`)}</select>`
+          : `<select id="bBoard" aria-label="Board"><option value="">Choose a board…</option>${[...state.boards].sort((a, b) => a.boardId.localeCompare(b.boardId, undefined, { numeric: true })).map((b) => `<option value="${b.uid}" ${cv.board === b.uid ? 'selected' : ''}>${esc(b.boardId)}${b.className ? ' · ' + esc(b.className) : ''}</option>`).join('')}</select>`}</div></div>
+      <div id="browser" class="browser"></div></div>`;
 
-  const input = $('#fileInput');
-  $('#drop').onclick = () => input.click();
-  $('#drop').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } };
-  input.onchange = () => uploadFiles([...input.files]);
-  const drop = $('#drop');
+  // ---- upload form
+  const up = { files: [], data: null };
+  const uOwner = $('#uOwner'), uSubj = $('#uSubj'), uFolder = $('#uFolder');
+  const chosenSections = () => $$('#uSections input:checked').map((i) => Number(i.value));
+  const fillSubjects = (keep) => {
+    const d = up.data; if (!d) return;
+    const secs = chosenSections();
+    const offEverywhere = (sid) => d.owner.type === 'group' && secs.length && secs.every((cid) => d.sections.find((x) => x.id === cid)?.off.includes(sid));
+    const list = d.subjects.filter((x) => !offEverywhere(x.id));
+    uSubj.innerHTML = list.length ? list.map((x) => `<option value="${x.id}" ${keep == x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') : '<option value="">No subjects yet</option>';
+    fillFolders(cv.upFolder);
+  };
+  const fillFolders = (keep) => {
+    const sid = Number(uSubj.value);
+    const fl = folderList(up.data?.folders.filter((f) => f.subjectId === sid) || []);
+    uFolder.innerHTML = `<option value="">${sid ? '(the subject itself)' : '—'}</option>${fl.map((f) => `<option value="${f.id}" ${keep == f.id ? 'selected' : ''}>${esc(f.path)}</option>`).join('')}${sid ? '<option value="new">+ New folder…</option>' : ''}`;
+    warnUnmapped(); canGo();
+  };
+  const warnUnmapped = () => {
+    const d = up.data, sid = Number(uSubj.value);
+    const notTaught = d?.owner.type === 'group' ? d.sections.filter((x) => chosenSections().includes(x.id) && x.off.includes(sid)).map((x) => x.name) : [];
+    $('#uWarn')?.remove();
+    if (notTaught.length) $('#uSections').insertAdjacentHTML('afterend', `<p class="muted small" id="uWarn" style="margin:6px 0 0">Not taught in ${notTaught.map(esc).join(', ')}: it won’t appear there.</p>`);
+  };
+  const canGo = () => { $('#uGo').disabled = !(up.files.length && uSubj.value && (up.data?.owner.type !== 'group' || chosenSections().length)); };
+  const loadOwner = async () => {
+    up.data = await GET('/api/subjects?' + ownerQuery(uOwner.value)).catch(fail);
+    if (!up.data) return;
+    const d = up.data, only = uOwner.value.startsWith('c') ? Number(uOwner.value.slice(1)) : null;
+    $('#uSections').innerHTML = d.owner.type === 'group'
+      ? `<span class="muted small">Sections:</span>${d.sections.map((x) => `<label class="check chip"><input type="checkbox" value="${x.id}" ${!only || only === x.id ? 'checked' : ''}> ${esc(x.name)}</label>`).join('')}`
+      : '';
+    $$('#uSections input').forEach((i) => (i.onchange = () => fillSubjects(uSubj.value)));
+    fillSubjects(cv.upSubject);
+    if (!d.subjects.length) $('#uSections').insertAdjacentHTML('beforeend', `<span class="small">No subjects in ${esc(d.owner.name)} yet. <a href="#/subjects/${d.owner.type === 'group' ? d.owner.id : 'c' + d.owner.id}">Add subjects</a></span>`);
+  };
+  uOwner.onchange = () => { cv.upOwner = uOwner.value; cv.upSubject = cv.upFolder = null; loadOwner(); };
+  uSubj.onchange = () => { cv.upSubject = uSubj.value; fillFolders(); };
+  uFolder.onchange = async () => {
+    if (uFolder.value !== 'new') { cv.upFolder = uFolder.value; return; }
+    const name = await promptBox('New folder', `Inside <b>${esc(uSubj.selectedOptions[0].textContent)}</b>`, 'e.g. Chapter 3');
+    if (!name) { uFolder.value = ''; return; }
+    try { const r = await api('POST', '/api/folders', { subjectId: Number(uSubj.value), name }); cv.upFolder = r.id; await loadOwner(); showBrowser(); } catch (e) { fail(e); uFolder.value = ''; }
+  };
+  const showPicked = () => {
+    $('#uploads').innerHTML = up.files.map((f, i) => `<div class="upload-row" data-i="${i}"><div class="row between small"><span>${fileIcon(f.name)} ${esc(f.name)} <span class="muted">${size(f.size)}</span></span><b class="pct"><button class="link" data-rm="${i}" aria-label="Remove ${esc(f.name)}">${ic('x', 'sm')}</button></b></div><div class="progress"><span style="width:0"></span></div></div>`).join('');
+    $$('[data-rm]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); up.files.splice(Number(b.dataset.rm), 1); showPicked(); }));
+    canGo();
+  };
+  const input = $('#fileInput'), drop = $('#drop');
+  drop.onclick = () => input.click();
+  drop.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } };
+  input.onchange = () => { up.files.push(...input.files); input.value = ''; showPicked(); };
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
   drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); uploadFiles([...e.dataTransfer.files]); };
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); up.files.push(...e.dataTransfer.files); showPicked(); };
+  $('#uGo').onclick = async () => {
+    const d = up.data, secs = chosenSections();
+    const targets = d.owner.type === 'group'
+      ? (secs.length === d.sections.length ? [{ scope: 'group', id: d.owner.id }] : secs.map((id) => ({ scope: 'class', id })))
+      : [{ scope: 'class', id: d.owner.id }];
+    const subjectId = Number(uSubj.value), folderId = uFolder.value && uFolder.value !== 'new' ? Number(uFolder.value) : null;
+    $('#uGo').disabled = true; $('#uGo').setAttribute('aria-busy', 'true');
+    let ok = 0;
+    for (let i = 0; i < up.files.length; i++) {
+      const row = $(`.upload-row[data-i="${i}"]`);
+      try {
+        const id = await putFile(up.files[i], (p) => { $('span', row.lastChild).style.width = p + '%'; $('.pct', row).textContent = p + '%'; });
+        await api('POST', '/api/assignments', { fileId: id, subjectId, folderId, targets, openOnArrival: $('#ooa').checked });
+        $('.pct', row).textContent = 'Sent'; row.lastChild.classList.add('done'); ok++;
+      } catch (e) { $('.pct', row).textContent = 'failed'; toast(`${up.files[i].name}: ${e.message}`, true); }
+    }
+    $('#uGo').removeAttribute('aria-busy');
+    if (ok) {
+      toast(`${ok} file${ok === 1 ? '' : 's'} sent. Boards are downloading.`);
+      cv.owner = uOwner.value; cv.mode = 'class'; cv.path = [subjectId, folderId].filter(Boolean);
+      up.files = []; setTimeout(() => render(true), 700);
+    } else canGo();
+  };
+  loadOwner();
 
-  $$('[data-send]').forEach((b) => (b.onclick = () => sendDialog(Number(b.dataset.send), files, asg)));
-  $$('[data-open]').forEach((b) => (b.onclick = () => openNow({}, Number(b.dataset.open))));
-  $$('[data-dl]').forEach((b) => (b.onclick = () => download(`/api/files/${b.dataset.dl}/download`)));
-  $$('[data-delf]').forEach((b) => (b.onclick = async () => {
-    const f = files.find((x) => x.id == b.dataset.delf);
-    if (!await confirmBox('Delete file?', `<b>${esc(f.name)}</b> will be removed from the library <b>and deleted from every board</b> it was sent to.`, 'Delete everywhere', true)) return;
-    try { await api('DELETE', '/api/files/' + f.id); render(true); } catch (e) { fail(e); }
-  }));
-  $$('[data-unsend]').forEach((b) => (b.onclick = async () => {
-    const a = asg.find((x) => x.id == b.dataset.unsend);
-    if (!await confirmBox('Remove from boards?', `<b>${esc(a.name)}</b> will be deleted from ${esc(a.scopeName)}. The file stays in the library.`, 'Remove', true)) return;
-    try { await api('DELETE', '/api/assignments/' + a.id); render(true); } catch (e) { fail(e); }
-  }));
-  $$('[data-status]').forEach((b) => (b.onclick = async () => {
-    const list = await GET(`/api/assignments/${b.dataset.status}/status`).catch(fail);
-    if (!list) return;
-    modal(`<h2>Delivery status</h2><div class="table-wrap"><table><tr><th>Board</th><th>Status</th><th>Updated</th></tr>
-      ${list.map((d) => `<tr><td><span class="dot ${d.online ? 'on' : ''}"></span>${esc(d.boardId)}</td><td>${stateCell(d)}</td><td class="small">${d.updatedAt ? ago(d.updatedAt) : '—'}</td></tr>`).join('') || emptyRow(3, 'No boards in this target', '', 'board')}
-      </table></div><div class="modal-actions"><button class="btn" data-close>Close</button></div>`);
-  }));
+  // ---- browser
+  $$('[data-mode]').forEach((b) => (b.onclick = () => { cv.mode = b.dataset.mode; render(true); }));
+  if ($('#bOwner')) $('#bOwner').onchange = (e) => { cv.owner = e.target.value; cv.path = []; showBrowser(); };
+  if ($('#bBoard')) $('#bBoard').onchange = (e) => { cv.board = e.target.value; cv.bpath = ''; showBrowser(); };
+  const uploadHere = (subjectId, folderId) => {
+    cv.upOwner = cv.owner; cv.upSubject = subjectId; cv.upFolder = folderId || null;
+    uOwner.value = cv.owner; loadOwner(); $('#up').scrollIntoView({ behavior: 'smooth' });
+  };
+  async function showBrowser() {
+    const box = $('#browser');
+    if (!box) return;
+    if (cv.mode === 'board') return showBoard(box);
+    const t = await GET('/api/content/tree?' + ownerQuery(cv.owner)).catch(fail);
+    if (!t || !$('#browser')) return;
+    const [sid, fid] = cv.path;
+    const sub = t.subjects.find((x) => x.id === sid);
+    if (sid && !sub) cv.path = [];
+    const crumbs = [`<button class="link" data-go="">${esc(t.section ? t.section.name : t.owner.name)}</button>`];
+    let tiles = '', filesHtml = '', tools = '';
+    if (!sub) {
+      tiles = t.subjects.map((x) => folderTile(x.name, `${x.files.length} file${x.files.length === 1 ? '' : 's'}`, `data-go="${x.id}"`, true)).join('');
+      if (!t.subjects.length) tiles = `<div style="grid-column:1/-1">${emptyState('No subjects yet', `Add subjects for ${esc(t.owner.name)} first.`, 'folder', `<a class="btn primary" href="#/subjects/${t.owner.type === 'group' ? t.owner.id : 'c' + t.owner.id}">Add subjects</a>`)}</div>`;
+      tools = `<a class="btn sm" href="#/subjects/${t.owner.type === 'group' ? t.owner.id : 'c' + t.owner.id}">${ic('edit', 'sm')}Subjects</a>`;
+    } else {
+      const fl = new Map(sub.folders.map((f) => [f.id, f]));
+      const chain = []; for (let f = fl.get(fid); f; f = fl.get(f.parentId)) chain.unshift(f);
+      if (fid && !fl.get(fid)) cv.path = [sid];
+      crumbs.push(`<button class="link" data-go="${sub.id}">${esc(sub.name)}</button>`);
+      chain.forEach((f) => crumbs.push(`<button class="link" data-go="${sub.id}:${f.id}">${esc(f.name)}</button>`));
+      const here = fl.get(fid) ? fid : null;
+      const inThis = (f) => (here ? f.folderId === here : !f.folderId);
+      const below = (id) => { let n = 0; const kids = sub.folders.filter((f) => f.parentId === id); for (const k of kids) n += below(k.id) + sub.files.filter((x) => x.folderId === k.id).length; return n; };
+      tiles = sub.folders.filter((f) => (f.parentId || null) === here).map((f) => {
+        const n = sub.files.filter((x) => x.folderId === f.id).length + below(f.id);
+        return folderTile(f.name, `${n} file${n === 1 ? '' : 's'}`, `data-go="${sub.id}:${f.id}"`, false);
+      }).join('');
+      const files = sub.files.filter(inThis);
+      filesHtml = files.length ? `<div class="table-wrap"><table><tr><th>File</th><th>Sent to</th><th>On boards</th><th></th></tr>${files.map((f) => `<tr>
+          <td><div class="row" style="gap:10px;flex-wrap:nowrap">${fileIcon(f.name)}<div><b>${esc(f.name)}</b><div class="muted small">${size(f.size)} · ${fmtTime(f.createdAt)} · ${esc(f.createdBy || '')}</div></div></div></td>
+          <td class="small">${esc(f.scopeName)}</td><td style="min-width:140px">${deliveryCell(f.delivery)}</td>
+          <td class="actions"><button class="btn sm" data-status="${f.id}">Details</button> <button class="btn sm" data-opennow="${f.fileId}">${ic('open', 'sm')}Open now</button>
+            <button class="btn sm icon" data-dl="${f.fileId}" aria-label="Download ${esc(f.name)}" title="Download">${ic('download', 'sm')}</button>
+            <button class="btn sm icon danger" data-unsend="${f.id}" aria-label="Remove ${esc(f.name)}" title="Remove from boards">${ic('trash', 'sm')}</button></td></tr>`).join('')}</table></div>`
+        : (!tiles ? emptyState('This folder is empty', 'Upload files here, or make a folder.', 'folder') : '');
+      tools = `<button class="btn sm primary" data-uphere>${ic('upload', 'sm')}Upload here</button> <button class="btn sm" data-newfolder>${ic('plus', 'sm')}New folder</button>` +
+        (here ? ` <button class="btn sm" data-renfolder>${ic('edit', 'sm')}Rename</button> <button class="btn sm danger" data-delfolder>${ic('trash', 'sm')}Delete folder</button>` : '');
+      box.dataset.sub = sub.id; box.dataset.here = here || '';
+    }
+    box.innerHTML = `<div class="row between browser-bar"><nav class="crumbs" aria-label="Folder path">${crumbs.join('<span class="muted">›</span>')}</nav><div class="row">${tools}</div></div>
+      ${tiles ? `<div class="ftiles">${tiles}</div>` : ''}${filesHtml}`;
+    $$('[data-go]', box).forEach((b) => (b.onclick = () => { const [a, c] = b.dataset.go.split(':'); cv.path = [Number(a) || 0, Number(c) || 0].filter(Boolean); showBrowser(); }));
+    $$('[data-dl]', box).forEach((b) => (b.onclick = () => download(`/api/files/${b.dataset.dl}/download`)));
+    $$('[data-opennow]', box).forEach((b) => (b.onclick = () => openNow(t.owner.type === 'group' && !t.section ? { groupId: t.owner.id } : { classId: t.section?.id || t.owner.id }, Number(b.dataset.opennow))));
+    $$('[data-status]', box).forEach((b) => (b.onclick = () => deliveryDetails(b.dataset.status)));
+    $$('[data-unsend]', box).forEach((b) => (b.onclick = async () => {
+      const f = sub.files.find((x) => x.id == b.dataset.unsend);
+      if (!await confirmBox('Remove from boards?', `<b>${esc(f.name)}</b> will be deleted from ${esc(f.scopeName)}.`, 'Remove', true)) return;
+      try { await api('DELETE', '/api/assignments/' + f.id); showBrowser(); } catch (e) { fail(e); }
+    }));
+    const here = Number(box.dataset.here) || null;
+    if ($('[data-uphere]', box)) $('[data-uphere]', box).onclick = () => uploadHere(sub.id, here);
+    if ($('[data-newfolder]', box)) $('[data-newfolder]', box).onclick = async () => {
+      const name = await promptBox('New folder', `Inside <b>${esc([sub.name, ...((here && folderList(sub.folders).find((f) => f.id === here)?.path) ? [folderList(sub.folders).find((f) => f.id === here).path] : [])].join(' / '))}</b>. It shows on the boards right away, even while empty.`, 'e.g. Chapter 3');
+      if (!name) return;
+      try { await api('POST', '/api/folders', { subjectId: sub.id, parentId: here, name }); showBrowser(); if (Number(uSubj.value) === sub.id) loadOwner(); } catch (e) { fail(e); }
+    };
+    if ($('[data-renfolder]', box)) $('[data-renfolder]', box).onclick = async () => {
+      const f = sub.folders.find((x) => x.id === here);
+      const name = await promptBox('Rename folder', 'The folder is renamed on every board.', '', f.name);
+      if (!name || name === f.name) return;
+      try { await api('PATCH', '/api/folders/' + here, { name }); showBrowser(); } catch (e) { fail(e); }
+    };
+    if ($('[data-delfolder]', box)) $('[data-delfolder]', box).onclick = async () => {
+      const f = sub.folders.find((x) => x.id === here);
+      if (!await confirmBox('Delete folder?', `<b>${esc(f.name)}</b>, its folders and <b>all files in them</b> are removed from every board.`, 'Delete folder', true)) return;
+      try { await api('DELETE', '/api/folders/' + here); cv.path = f.parentId ? [sub.id, f.parentId] : [sub.id]; showBrowser(); } catch (e) { fail(e); }
+    };
+  }
+  async function showBoard(box) {
+    if (!cv.board) { box.innerHTML = emptyState('Choose a board', 'See exactly what is on it: subject folders, files and the teachers’ uploads.', 'board'); return; }
+    const c = await GET(`/api/boards/${cv.board}/content`).catch(fail);
+    if (!c || !$('#browser')) return;
+    const p = cv.bpath || '';
+    const crumbs = [`<button class="link" data-bgo="">${esc(state.boards.find((b) => b.uid === cv.board)?.boardId || 'Board')}</button>`];
+    let tiles = '', rows = '';
+    if (p === '\u0000t' || p.startsWith('\u0000t/')) {
+      crumbs.push('<button class="link" data-bgo="\u0000t">Teachers</button>');
+      const tid = p.split('/')[1];
+      if (!tid) tiles = c.teachers.map((t) => folderTile(t.name, `${t.files.length} file${t.files.length === 1 ? '' : 's'}`, `data-bgo="\u0000t/${t.id}"`, false)).join('');
+      else {
+        const t = c.teachers.find((x) => String(x.id) === tid);
+        if (t) crumbs.push(`<span>${esc(t.name)}</span>`);
+        rows = (t?.files || []).map((f) => `<tr><td><div class="row" style="gap:10px;flex-wrap:nowrap">${fileIcon(f.name)}<div><b>${esc(f.name)}</b><div class="muted small">${size(f.size)} · ${fmtTime(f.uploadedAt)}</div></div></div></td>
+          <td class="small muted">From a phone</td><td class="actions"><button class="btn sm icon" data-dl="${f.id}" aria-label="Download ${esc(f.name)}" title="Download">${ic('download', 'sm')}</button></td></tr>`).join('');
+      }
+      if (!tiles && !rows) tiles = `<div style="grid-column:1/-1">${emptyState('No teacher uploads', 'Teachers upload from their phone with “Upload from phone” on the board.', 'teacher')}</div>`;
+    } else {
+      p.split('/').filter(Boolean).reduce((acc, part) => { const q = acc ? acc + '/' + part : part; crumbs.push(`<button class="link" data-bgo="${esc(q)}">${esc(part)}</button>`); return q; }, '');
+      const kids = c.dirs.filter((d) => (p ? d.startsWith(p + '/') : true) && !d.slice(p ? p.length + 1 : 0).includes('/'));
+      const count = (d) => c.items.filter((i) => i.folder === d || i.folder.startsWith(d + '/')).length;
+      tiles = (p ? '' : folderTile('Teachers', `${c.teachers.reduce((a, t) => a + t.files.length, 0)} files`, 'data-bgo="\u0000t"', false, 'teacher')) +
+        kids.map((d) => folderTile(d.split('/').pop(), `${count(d)} file${count(d) === 1 ? '' : 's'}`, `data-bgo="${esc(d)}"`, !p)).join('');
+      rows = c.items.filter((i) => i.folder === p).map((i) => `<tr><td><div class="row" style="gap:10px;flex-wrap:nowrap">${fileIcon(i.name)}<div><b>${esc(i.name)}</b><div class="muted small">${size(i.size)} · ${fmtTime(i.assignedAt)}</div></div></div></td>
+          <td>${stateCell(i)}</td><td class="actions"><button class="btn sm icon" data-dl="${i.fileId}" aria-label="Download ${esc(i.name)}" title="Download">${ic('download', 'sm')}</button></td></tr>`).join('');
+      if (!kids.length && !rows && p) rows = '';
+    }
+    box.innerHTML = `<div class="row between browser-bar"><nav class="crumbs" aria-label="Folder path">${crumbs.join('<span class="muted">›</span>')}</nav>
+        <span class="small ${c.online ? '' : 'muted'}"><span class="dot ${c.online ? 'on' : ''}"></span>${c.online ? 'Online' : 'Offline'}</span></div>
+      ${tiles ? `<div class="ftiles">${tiles}</div>` : ''}${rows ? `<div class="table-wrap"><table><tr><th>File</th><th>On this board</th><th></th></tr>${rows}</table></div>` : (!tiles ? emptyState('This folder is empty', '', 'folder') : '')}`;
+    $$('[data-bgo]', box).forEach((b) => (b.onclick = () => { cv.bpath = b.dataset.bgo; showBoard(box); }));
+    $$('[data-dl]', box).forEach((b) => (b.onclick = () => download(`/api/files/${b.dataset.dl}/download`)));
+  }
+  showBrowser();
 };
 
-function uploadFiles(list) {
-  const box = $('#uploads');
-  let pending = list.length;
-  for (const file of list) {
-    const row = document.createElement('div');
-    row.className = 'upload-row';
-    row.innerHTML = `<div class="row between small"><span>${ic('file', 'sm')} ${esc(file.name)} <span class="muted">${size(file.size)}</span></span><b class="pct">0%</b></div><div class="progress" role="progressbar" aria-label="Uploading ${esc(file.name)}"><span style="width:0"></span></div>`;
-    box.append(row);
+function folderTile(name, sub, attrs, subject, icon) {
+  return `<button class="ftile ${subject ? 'subject' : ''}" ${attrs}><span class="fold" aria-hidden="true">${icon ? ic(icon) : ''}</span><b>${esc(name)}</b><span class="muted small">${esc(sub)}</span></button>`;
+}
+
+function putFile(file, onProgress) {
+  return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', '/api/files?name=' + encodeURIComponent(file.name));
     xhr.setRequestHeader('authorization', 'Bearer ' + state.token);
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable) { const p = Math.round((e.loaded / e.total) * 100); $('span', row.lastChild).style.width = p + '%'; $('.pct', row).textContent = p + '%'; } };
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };
     xhr.onload = () => {
-      if (xhr.status >= 300) { $('.pct', row).textContent = 'failed'; toast(`${file.name}: ${JSON.parse(xhr.responseText || '{}').error || 'upload failed'}`, true); }
-      else { $('.pct', row).textContent = 'Uploaded'; row.lastChild.classList.add('done'); }
-      if (--pending === 0) setTimeout(() => render(true), 400);
+      const d = (() => { try { return JSON.parse(xhr.responseText || '{}'); } catch { return {}; } })();
+      if (xhr.status >= 300) reject(new Error(d.error || 'upload failed')); else resolve(d.id);
     };
-    xhr.onerror = () => { $('.pct', row).textContent = 'failed'; if (--pending === 0) render(true); };
+    xhr.onerror = () => reject(new Error('network error'));
     xhr.send(file);
-  }
-}
-
-function sendDialog(fileId, files, asg) {
-  const f = files.find((x) => x.id === fileId);
-  const folders = [...new Set(asg.map((a) => a.folder).filter(Boolean))];
-  modal(`<h2>Send "${esc(f.name)}"</h2><div class="form">
-    <label>Folder on the board <span class="hint">Teachers see each folder as a big tile. Use / for sub-folders.</span><input id="folder" list="folders" placeholder="e.g. Science/Chapter 3"></label>
-    <datalist id="folders">${folders.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
-    <div><div class="small" style="margin-bottom:6px;font-weight:600">Send to</div>${targetPicker()}</div>
-    <label class="check"><input type="checkbox" id="ooa"> Open it on the board as soon as it arrives</label>
-    </div><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="go">${ic('send', 'sm')}Send</button></div>`, (el, close) => {
-    bindPicker(el);
-    $('#go', el).onclick = async () => {
-      const targets = needTargets(el); if (!targets) return;
-      try {
-        await api('POST', '/api/assignments', { fileId, targets, folder: $('#folder', el).value, openOnArrival: $('#ooa', el).checked });
-        close(); toast('Sent. Boards are downloading'); render(true);
-      } catch (e) { fail(e); }
-    };
   });
 }
+
+async function deliveryDetails(assignmentId) {
+  const list = await GET(`/api/assignments/${assignmentId}/status`).catch(fail);
+  if (!list) return;
+  modal(`<h2>Delivery status</h2><div class="table-wrap"><table><tr><th>Board</th><th>Status</th><th>Updated</th></tr>
+    ${list.map((d) => `<tr><td><span class="dot ${d.online ? 'on' : ''}"></span>${esc(d.boardId)}</td><td>${stateCell(d)}</td><td class="small">${d.updatedAt ? ago(d.updatedAt) : '—'}</td></tr>`).join('') || emptyRow(3, 'No boards in this class yet', '', 'board')}
+    </table></div><div class="modal-actions"><button class="btn" data-close>Close</button></div>`);
+}
+
+/** A one-field dialog. Resolves with the trimmed text, or null when cancelled. */
+function promptBox(title, html, placeholder = '', value = '') {
+  return new Promise((resolve) => {
+    let done = false;
+    modal(`<h2>${esc(title)}</h2><div class="form"><p class="muted small" style="margin:0">${html}</p><label>Name<input id="pv" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off"></label></div>
+      <div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="ok">OK</button></div>`, (el, close) => {
+      const inp = $('#pv', el); setTimeout(() => { inp.focus(); inp.select(); }, 30);
+      const ok = () => { const v = inp.value.trim(); if (!v) return inp.focus(); done = true; close(); resolve(v); };
+      $('#ok', el).onclick = ok;
+      inp.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
+    }, () => { if (!done) resolve(null); });
+  });
+}
+
+// ------------------------------------------------------------ pages: subjects of a group (master list + per-section mapping)
+pages.subjects = async ([id], seq) => {
+  await loadBase();
+  const q = String(id || '').startsWith('c') ? 'classId=' + String(id).slice(1) : 'groupId=' + id;
+  const [d, names] = await Promise.all([GET('/api/subjects?' + q), GET('/api/subjects/names')]);
+  if (stale(seq)) return;
+  const isGroup = d.owner.type === 'group';
+  const sm = state.subjMap || (state.subjMap = {});
+  if (!d.sections.some((x) => x.id === sm.section)) sm.section = d.sections[0]?.id;
+  const sec = d.sections.find((x) => x.id === sm.section);
+  const mapped = new Set(d.subjects.filter((x) => !sec?.off.includes(x.id)).map((x) => x.id));
+  view.innerHTML = `
+    <div class="head"><div><p class="small" style="margin:0 0 4px"><a href="#/classes">Classes</a> ›</p><h1>Subjects · ${esc(d.owner.name)}</h1>
+      <p class="muted">${isGroup ? `The master list for all ${d.sections.length} section${d.sections.length === 1 ? '' : 's'} of ${esc(d.owner.name)}. Every subject is taught in every section unless you un-map it below.` : 'Subjects of this section. They appear as folders on its boards.'}</p></div></div>
+    <div class="card"><h2>${isGroup ? 'Master list' : 'Subjects'}</h2>
+      <div class="chips" id="master">${d.subjects.map((x) => `<span class="chip subj">${esc(x.name)}<span class="muted">${x.files ? ' · ' + x.files : ''}</span>
+          <button class="link" data-ren="${x.id}" aria-label="Rename ${esc(x.name)}" title="Rename">${ic('edit', 'sm')}</button><button class="link" data-del="${x.id}" aria-label="Delete ${esc(x.name)}" title="Delete">${ic('x', 'sm')}</button></span>`).join('') || '<span class="muted small">No subjects yet.</span>'}</div>
+      <div class="row mt"><input id="newSub" list="subNames" placeholder="e.g. Mathematics, Science, English" autocomplete="off" style="flex:1;min-width:0" aria-label="New subjects">
+        <datalist id="subNames">${names.filter((n) => !d.subjects.some((x) => x.name.toLowerCase() === n.toLowerCase())).map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+        <button class="btn primary" id="addSub">${ic('plus', 'sm')}Add</button></div>
+      <p class="muted small">Add several at once with commas. Each subject is a folder on the boards${isGroup ? ' of every section where it is mapped' : ''}.</p>
+    </div>
+    ${isGroup ? `<div class="card mt"><div class="row between" style="margin-bottom:14px"><h2 style="margin:0">Map subjects to a section</h2>
+        <label class="row" style="gap:8px">Section <select id="secSel">${d.sections.map((x) => `<option value="${x.id}" ${x.id === sm.section ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label></div>
+      ${d.sections.length ? `<div class="mapgrid">
+        <div><h3 class="maphead ok">Mapped subjects</h3><div class="maplist" id="onList"></div></div>
+        <div><h3 class="maphead warn">Un-mapped subjects</h3><div class="maplist" id="offList"></div></div>
+      </div>
+      <p class="muted small">Click a subject to move it across. Un-mapped subjects don’t appear on that section’s boards.</p>
+      <div class="row" style="justify-content:flex-end"><button class="btn primary" id="saveMap" disabled>Save (${esc(sec?.name || '')})</button></div>`
+        : emptyState('No sections in this group', 'Add sections on the Classes page.', 'classes')}</div>` : ''}`;
+
+  const add = async () => {
+    const v = $('#newSub').value.trim(); if (!v) return $('#newSub').focus();
+    try { await api('POST', '/api/subjects', { ...(isGroup ? { groupId: d.owner.id } : { classId: d.owner.id }), name: v }); toast('Added'); render(true); } catch (e) { fail(e); }
+  };
+  $('#addSub').onclick = add;
+  $('#newSub').onkeydown = (e) => { if (e.key === 'Enter') add(); };
+  $$('[data-ren]').forEach((b) => (b.onclick = async () => {
+    const x = d.subjects.find((s) => s.id == b.dataset.ren);
+    const name = await promptBox('Rename subject', 'The folder is renamed on every board.', '', x.name);
+    if (!name || name === x.name) return;
+    try { await api('PATCH', '/api/subjects/' + x.id, { name }); render(true); } catch (e) { fail(e); }
+  }));
+  $$('[data-del]').forEach((b) => (b.onclick = async () => {
+    const x = d.subjects.find((s) => s.id == b.dataset.del);
+    if (!await confirmBox('Delete subject?', `<b>${esc(x.name)}</b>, its folders${x.files ? ` and <b>${x.files} file${x.files === 1 ? '' : 's'}</b>` : ''} are removed from every board${isGroup ? ' in ' + esc(d.owner.name) : ''}.`, 'Delete subject', true)) return;
+    try { await api('DELETE', '/api/subjects/' + x.id); render(true); } catch (e) { fail(e); }
+  }));
+  if (!isGroup || !sec) return;
+  const draw = () => {
+    const btn = (x, on) => `<button class="mapitem ${on ? 'on' : 'off'}" data-t="${x.id}">${esc(x.name)}</button>`;
+    $('#onList').innerHTML = d.subjects.filter((x) => mapped.has(x.id)).map((x) => btn(x, true)).join('') || '<p class="muted small">None</p>';
+    $('#offList').innerHTML = d.subjects.filter((x) => !mapped.has(x.id)).map((x) => btn(x, false)).join('') || '<p class="muted small">None. All subjects are taught here.</p>';
+    $$('[data-t]').forEach((b) => (b.onclick = () => { const i = Number(b.dataset.t); mapped.has(i) ? mapped.delete(i) : mapped.add(i); $('#saveMap').disabled = false; draw(); }));
+  };
+  draw();
+  $('#secSel').onchange = (e) => { sm.section = Number(e.target.value); render(true); };
+  $('#saveMap').onclick = async () => {
+    try { await api('PUT', `/api/classes/${sec.id}/subjects`, { mapped: [...mapped] }); toast(`Saved for ${sec.name}`); render(true); } catch (e) { fail(e); }
+  };
+};
 
 // ------------------------------------------------------------ pages: teachers (phone uploads)
 async function updateTeacherBadge() {

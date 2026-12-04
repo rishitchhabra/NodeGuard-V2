@@ -65,6 +65,22 @@ class ContentManager private constructor(private val ctx: Context) {
     @Synchronized
     fun list(): List<Entry> = entries.values.filter { it.state == "ready" }.sortedByDescending { it.assignedAt }
 
+    /** The folder structure the school set up for this board's section: "Mathematics", "Mathematics/Chapter 3"… */
+    @Volatile var dirs: List<String> = loadDirs()
+        private set
+    private val dirsFile get() = File(ctx.filesDir, "dirs.json")
+    fun setDirs(arr: JSONArray) {
+        val list = (0 until arr.length()).map { arr.getString(it) }
+        if (list == dirs) return
+        dirs = list
+        try { dirsFile.writeText(arr.toString()) } catch (_: Exception) {}
+        notifyUi()
+    }
+    private fun loadDirs(): List<String> = try {
+        val f = File(ctx.filesDir, "dirs.json")
+        if (f.exists()) JSONArray(f.readText()).let { a -> (0 until a.length()).map { a.getString(it) } } else emptyList()
+    } catch (_: Exception) { emptyList() }
+
     /** Server pushed a new content list. Work is queued so only the latest list is processed. */
     fun apply(items: JSONArray, version: String) {
         pending = items to version

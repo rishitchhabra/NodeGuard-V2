@@ -191,6 +191,29 @@ CREATE TABLE IF NOT EXISTS audit (
   detail TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit(ts);
+
+-- Subjects: a group's master list (group_id), or a section's own list when it has no group (class_id).
+CREATE TABLE IF NOT EXISTS subjects (
+  id INTEGER PRIMARY KEY,
+  group_id INTEGER REFERENCES class_groups(id) ON DELETE CASCADE,
+  class_id INTEGER REFERENCES classes(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+-- Every group subject is mapped to every section, except the pairs listed here ("un-mapped").
+CREATE TABLE IF NOT EXISTS subject_off (
+  class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  PRIMARY KEY (class_id, subject_id)
+);
+-- Folders the admin creates inside a subject (nested via parent_id). Shown on boards even when empty.
+CREATE TABLE IF NOT EXISTS subject_folders (
+  id INTEGER PRIMARY KEY,
+  subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  parent_id INTEGER REFERENCES subject_folders(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 `;
 
 export function openDb(file) {
@@ -199,7 +222,9 @@ export function openDb(file) {
   // Columns added after the first release (ALTER fails harmlessly when they already exist).
   for (const sql of ['ALTER TABLE boards ADD COLUMN agent_build INTEGER',
     'ALTER TABLE classes ADD COLUMN group_id INTEGER REFERENCES class_groups(id) ON DELETE SET NULL',
-    'ALTER TABLE boards ADD COLUMN brand TEXT']) {
+    'ALTER TABLE boards ADD COLUMN brand TEXT',
+    'ALTER TABLE assignments ADD COLUMN subject_id INTEGER REFERENCES subjects(id) ON DELETE CASCADE',
+    'ALTER TABLE assignments ADD COLUMN folder_id INTEGER REFERENCES subject_folders(id) ON DELETE CASCADE']) {
     try { db.exec(sql); } catch {}
   }
 

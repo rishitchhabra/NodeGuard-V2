@@ -212,6 +212,7 @@ class AgentService : Service(), Link.Listener {
                 ContentActivity.refreshAll()
             }
             "content" -> {
+                msg.optJSONArray("dirs")?.let { content.setDirs(it) } // subjects + folders, shown even when empty
                 content.apply(msg.optJSONArray("items") ?: JSONArray(), msg.optString("version"))
             }
             "cmd" -> mainHandler.post { commands.run(msg) }

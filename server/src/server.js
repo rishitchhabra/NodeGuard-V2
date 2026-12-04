@@ -8,7 +8,7 @@ import QRCode from 'qrcode';
 import { openDb } from './db.js';
 import { readApk } from './apk.js';
 import { Hub, boardIdentity } from './hub.js';
-import { normalizeDomain, effectivePolicy, effectiveContent, boardsInScope, PRESETS, groupNameFor } from './policy.js';
+import { normalizeDomain, effectivePolicy, effectiveContent, boardsInScope, PRESETS, groupNameFor, sectionSubjects, folderPaths, contentPath } from './policy.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = path.resolve(process.env.NODEGUARD_DATA || path.join(ROOT, 'data'));
@@ -47,6 +47,13 @@ if (db.prepare("SELECT 1 FROM users WHERE pass_hash = 'google'").get()) {
   console.log('\n  No handler yet. Set NODEGUARD_ADMIN_EMAIL=you@gmail.com, or run: node tools/handler.mjs add you@gmail.com\n');
 }
 if (!db.getSetting('enroll_code')) db.setSetting('enroll_code', enrollCode());
+// One-time (content by subject): the old flat content with no subject is removed from the boards.
+if (db.getSetting('content_v2') !== '1') {
+  const oldFiles = db.prepare('SELECT DISTINCT file_id FROM assignments WHERE subject_id IS NULL').all().map((r) => r.file_id);
+  db.prepare('DELETE FROM assignments WHERE subject_id IS NULL').run();
+  db.setSetting('content_v2', '1');
+  setTimeout(() => { try { pruneFiles(oldFiles); } catch {} }, 1000);
+}
 // One-time: put existing classes like 10-A under a "Class 10" group.
 if (db.getSetting('groups_migrated_v2') !== '1') {
   for (const c of db.prepare('SELECT * FROM classes WHERE group_id IS NULL').all()) {
@@ -572,13 +579,6 @@ route('GET', '/api/boards/:uid/usage', ({ params, query }) => {
 
 route('GET', '/api/boards/:uid/events', ({ params, query }) => eventsQuery({ ...Object.fromEntries(query), uid: getBoard(params.uid).uid }));
 
-route('GET', '/api/boards/:uid/content', ({ params }) => {
-  const b = getBoard(params.uid);
-  const { items } = effectiveContent(db, b);
-  const st = new Map(db.prepare('SELECT * FROM delivery WHERE board_uid = ?').all(b.uid).map((d) => [d.assignment_id, d]));
-  return items.map((i) => ({ ...i, state: st.get(i.assignmentId)?.state || 'queued', progress: st.get(i.assignmentId)?.progress || 0, error: st.get(i.assignmentId)?.error || null }));
-});
-
 route('GET', '/api/boards/:uid/commands', ({ params }) =>
   db.prepare('SELECT id, type, payload, status, result, created_at createdAt, done_at doneAt, created_by createdBy FROM commands WHERE board_uid = ? ORDER BY id DESC LIMIT 50').all(getBoard(params.uid).uid));
 
@@ -851,24 +851,62 @@ route('GET', '/api/assignments/:id/status', ({ params }) => {
   });
 });
 
+/** Delete stored files that nothing uses any more (no class has them, not a teacher upload, not an app release). */
+function pruneFiles(ids) {
+  const unused = db.prepare(`SELECT id FROM files f WHERE id = ? AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.file_id = f.id)
+    AND NOT EXISTS (SELECT 1 FROM teacher_files t WHERE t.file_id = f.id) AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.file_id = f.id)`);
+  for (const id of ids) {
+    if (!unused.get(id)) continue;
+    db.prepare('DELETE FROM files WHERE id = ?').run(id);
+    fs.rmSync(path.join(FILES, String(id)), { force: true });
+  }
+}
+/** Files uploaded but never sent anywhere (e.g. the browser closed mid-way) are cleaned up after a day. */
+function pruneStaleUploads() {
+  const ids = db.prepare(`SELECT id FROM files f WHERE uploaded_at < ? AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.file_id = f.id)
+    AND NOT EXISTS (SELECT 1 FROM teacher_files t WHERE t.file_id = f.id) AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.file_id = f.id)`).all(Date.now() - 86_400_000);
+  pruneFiles(ids.map((r) => r.id));
+}
+setInterval(pruneStaleUploads, 3_600_000).unref();
+
+const subjectById = (id) => {
+  const sub = db.prepare('SELECT * FROM subjects WHERE id = ?').get(Number(id));
+  if (!sub) throw bad('Unknown subject');
+  return sub;
+};
+/** Targets must be inside the subject's group (the group itself or its sections), or the subject's own section. */
+function checkTargetsForSubject(sub, scopes) {
+  for (const sc of scopes) {
+    const ok = sub.group_id
+      ? (sc.scope === 'group' && Number(sc.scopeId) === sub.group_id) ||
+        (sc.scope === 'class' && db.prepare('SELECT group_id FROM classes WHERE id = ?').get(Number(sc.scopeId))?.group_id === sub.group_id)
+      : sc.scope === 'class' && Number(sc.scopeId) === sub.class_id;
+    if (!ok) throw bad(`"${sub.name}" doesn't belong to ${scopeName(sc.scope, sc.scopeId)}. Choose sections of one group, then its subject.`);
+  }
+}
+
 route('POST', '/api/assignments', async ({ req, user }) => {
   const body = await readJson(req);
   const ids = (Array.isArray(body.fileIds) ? body.fileIds : [body.fileId]).map(Number).filter(Boolean);
   if (!ids.length) throw bad('Choose a file');
   const scopes = targetsToScopes(body.targets);
-  const folder = cleanFolder(body.folder);
+  const sub = subjectById(body.subjectId);
+  checkTargetsForSubject(sub, scopes);
+  const folderId = body.folderId ? Number(body.folderId) : null;
+  if (folderId && !db.prepare('SELECT 1 FROM subject_folders WHERE id = ? AND subject_id = ?').get(folderId, sub.id)) throw bad('That folder is not in this subject');
+  const where = contentPath(db, sub.id, folderId);
   const created = [];
   db.tx(() => {
     for (const fid of ids) {
       const f = db.prepare('SELECT * FROM files WHERE id = ?').get(fid);
       if (!f) throw bad('Unknown file');
       for (const sc of scopes) {
-        const dup = db.prepare('SELECT id FROM assignments WHERE file_id = ? AND scope = ? AND scope_id = ? AND folder = ?').get(fid, sc.scope, sc.scopeId, folder);
+        const dup = db.prepare('SELECT id FROM assignments WHERE file_id = ? AND scope = ? AND scope_id = ? AND subject_id = ? AND folder_id IS ?').get(fid, sc.scope, sc.scopeId, sub.id, folderId);
         if (dup) continue;
-        const r = db.prepare('INSERT INTO assignments(file_id, scope, scope_id, folder, open_on_arrival, created_at, created_by) VALUES(?, ?, ?, ?, ?, ?, ?)')
-          .run(fid, sc.scope, sc.scopeId, folder, body.openOnArrival ? 1 : 0, Date.now(), user);
+        const r = db.prepare('INSERT INTO assignments(file_id, scope, scope_id, folder, subject_id, folder_id, open_on_arrival, created_at, created_by) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(fid, sc.scope, sc.scopeId, where, sub.id, folderId, body.openOnArrival ? 1 : 0, Date.now(), user);
         created.push(Number(r.lastInsertRowid));
-        db.audit(user, 'content_sent', f.name, `${scopeName(sc.scope, sc.scopeId)}${folder ? ' / ' + folder : ''}${body.openOnArrival ? ' (open on arrival)' : ''}`);
+        db.audit(user, 'content_sent', f.name, `${scopeName(sc.scope, sc.scopeId)} / ${where}${body.openOnArrival ? ' (open on arrival)' : ''}`);
       }
     }
   });
@@ -880,9 +918,175 @@ route('DELETE', '/api/assignments/:id', ({ params, user }) => {
   const a = db.prepare('SELECT a.*, f.name FROM assignments a JOIN files f ON f.id = a.file_id WHERE a.id = ?').get(Number(params.id));
   if (!a) throw new HttpError(404, 'Not found');
   db.prepare('DELETE FROM assignments WHERE id = ?').run(a.id);
-  db.audit(user, 'content_removed', a.name, scopeName(a.scope, a.scope_id));
+  db.audit(user, 'content_removed', a.name, `${scopeName(a.scope, a.scope_id)}${a.folder ? ' / ' + a.folder : ''}`);
+  pruneFiles([a.file_id]);
   hub.syncAll();
   return { ok: true };
+});
+
+// ---- subjects (group master list + per-section mapping) and their folders
+const cleanName = (v) => String(v || '').trim().replace(/[\\/]+/g, '-').replace(/\s+/g, ' ').slice(0, 60);
+function subjectOwner(q) {
+  if (q.groupId) {
+    const g = db.prepare('SELECT * FROM class_groups WHERE id = ?').get(Number(q.groupId));
+    if (!g) throw bad('Unknown group');
+    return { type: 'group', id: g.id, name: g.name, col: 'group_id' };
+  }
+  const c = db.prepare('SELECT * FROM classes WHERE id = ?').get(Number(q.classId));
+  if (!c) throw bad('Unknown section');
+  if (c.group_id) return subjectOwner({ groupId: c.group_id });
+  return { type: 'class', id: c.id, name: c.name, col: 'class_id' };
+}
+function filesBySubject(subjectIds) {
+  const st = db.prepare('SELECT COUNT(DISTINCT file_id) n FROM assignments WHERE subject_id = ?');
+  return Object.fromEntries(subjectIds.map((id) => [id, st.get(id).n]));
+}
+route('GET', '/api/subjects', ({ query }) => {
+  const o = subjectOwner({ groupId: query.get('groupId'), classId: query.get('classId') });
+  const subjects = db.prepare(`SELECT id, name FROM subjects WHERE ${o.col} = ?`).all(o.id).sort((a, b) => byName(a.name, b.name));
+  const counts = filesBySubject(subjects.map((x) => x.id));
+  const sections = o.type === 'group'
+    ? db.prepare('SELECT id, name FROM classes WHERE group_id = ?').all(o.id).sort((a, b) => byName(a.name, b.name))
+      .map((c) => ({ ...c, off: db.prepare('SELECT subject_id FROM subject_off WHERE class_id = ?').all(c.id).map((r) => r.subject_id) }))
+    : [{ id: o.id, name: o.name, off: [] }];
+  const folders = db.prepare(`SELECT f.id, f.subject_id subjectId, f.parent_id parentId, f.name FROM subject_folders f JOIN subjects s ON s.id = f.subject_id WHERE s.${o.col} = ?`).all(o.id)
+    .sort((a, b) => byName(a.name, b.name));
+  return { owner: { type: o.type, id: o.id, name: o.name }, subjects: subjects.map((x) => ({ ...x, files: counts[x.id] })), sections, folders };
+});
+route('GET', '/api/subjects/names', () => db.prepare('SELECT DISTINCT name FROM subjects').all().map((r) => r.name).sort(byName));
+route('POST', '/api/subjects', async ({ req, user }) => {
+  const body = await readJson(req);
+  const o = subjectOwner(body);
+  const names = (Array.isArray(body.names) ? body.names : String(body.name || '').split(',')).map(cleanName).filter(Boolean);
+  if (!names.length) throw bad('Type a subject name');
+  const added = [];
+  for (const n of names) {
+    if (db.prepare(`SELECT 1 FROM subjects WHERE ${o.col} = ? AND name = ? COLLATE NOCASE`).get(o.id, n)) continue;
+    db.prepare(`INSERT INTO subjects(${o.col}, name, created_at) VALUES(?, ?, ?)`).run(o.id, n, Date.now());
+    added.push(n);
+  }
+  if (!added.length) throw bad('Already in the list');
+  db.audit(user, 'subject_added', o.name, added.join(', '));
+  hub.syncAll();
+  return { added };
+});
+route('PATCH', '/api/subjects/:id', async ({ req, params, user }) => {
+  const sub = subjectById(params.id);
+  const n = cleanName((await readJson(req)).name);
+  if (!n) throw bad('Type a subject name');
+  const col = sub.group_id ? 'group_id' : 'class_id';
+  if (db.prepare(`SELECT 1 FROM subjects WHERE ${col} = ? AND name = ? COLLATE NOCASE AND id != ?`).get(sub[col], n, sub.id)) throw bad('Another subject has this name');
+  db.prepare('UPDATE subjects SET name = ? WHERE id = ?').run(n, sub.id);
+  db.prepare('UPDATE assignments SET folder = ? WHERE subject_id = ? AND folder_id IS NULL').run(n, sub.id);
+  db.audit(user, 'subject_renamed', sub.name, `renamed to ${n}`);
+  hub.syncAll();
+  return { ok: true };
+});
+route('DELETE', '/api/subjects/:id', ({ params, user }) => {
+  const sub = subjectById(params.id);
+  const fileIds = db.prepare('SELECT DISTINCT file_id FROM assignments WHERE subject_id = ?').all(sub.id).map((r) => r.file_id);
+  db.prepare('DELETE FROM subjects WHERE id = ?').run(sub.id); // cascades: folders, mapping, its content on the boards
+  db.audit(user, 'subject_deleted', sub.name, `${fileIds.length} file(s) removed from the boards`);
+  pruneFiles(fileIds);
+  hub.syncAll();
+  return { ok: true };
+});
+// Save which subjects a section has (the rest of its group's list is un-mapped there).
+route('PUT', '/api/classes/:id/subjects', async ({ req, params, user }) => {
+  const c = db.prepare('SELECT * FROM classes WHERE id = ?').get(Number(params.id));
+  if (!c) throw new HttpError(404, 'Not found');
+  if (!c.group_id) throw bad('This section has no group: all its subjects are its own');
+  const mapped = new Set(((await readJson(req)).mapped || []).map(Number));
+  const all = db.prepare('SELECT id, name FROM subjects WHERE group_id = ?').all(c.group_id);
+  db.tx(() => {
+    db.prepare('DELETE FROM subject_off WHERE class_id = ?').run(c.id);
+    for (const x of all) if (!mapped.has(x.id)) db.prepare('INSERT INTO subject_off(class_id, subject_id) VALUES(?, ?)').run(c.id, x.id);
+  });
+  const off = all.filter((x) => !mapped.has(x.id)).map((x) => x.name);
+  db.audit(user, 'subjects_mapped', c.name, off.length ? `not taught: ${off.join(', ')}` : 'all subjects');
+  for (const b of boardsInScope(db, 'class', c.id)) hub.syncBoard(b.uid);
+  return { ok: true };
+});
+route('POST', '/api/folders', async ({ req, user }) => {
+  const body = await readJson(req);
+  const sub = subjectById(body.subjectId);
+  const parentId = body.parentId ? Number(body.parentId) : null;
+  if (parentId && !db.prepare('SELECT 1 FROM subject_folders WHERE id = ? AND subject_id = ?').get(parentId, sub.id)) throw bad('Unknown parent folder');
+  const n = cleanName(body.name);
+  if (!n) throw bad('Type a folder name');
+  if (db.prepare('SELECT 1 FROM subject_folders WHERE subject_id = ? AND parent_id IS ? AND name = ? COLLATE NOCASE').get(sub.id, parentId, n)) throw bad('A folder with this name is already there');
+  const r = db.prepare('INSERT INTO subject_folders(subject_id, parent_id, name, created_at) VALUES(?, ?, ?, ?)').run(sub.id, parentId, n, Date.now());
+  db.audit(user, 'folder_created', contentPath(db, sub.id, Number(r.lastInsertRowid)));
+  hub.syncAll();
+  return { id: Number(r.lastInsertRowid) };
+});
+route('PATCH', '/api/folders/:id', async ({ req, params, user }) => {
+  const f = db.prepare('SELECT * FROM subject_folders WHERE id = ?').get(Number(params.id));
+  if (!f) throw new HttpError(404, 'Not found');
+  const n = cleanName((await readJson(req)).name);
+  if (!n) throw bad('Type a folder name');
+  if (db.prepare('SELECT 1 FROM subject_folders WHERE subject_id = ? AND parent_id IS ? AND name = ? COLLATE NOCASE AND id != ?').get(f.subject_id, f.parent_id, n, f.id)) throw bad('A folder with this name is already there');
+  const before = contentPath(db, f.subject_id, f.id);
+  db.prepare('UPDATE subject_folders SET name = ? WHERE id = ?').run(n, f.id);
+  for (const a of db.prepare('SELECT id, folder_id FROM assignments WHERE subject_id = ? AND folder_id IS NOT NULL').all(f.subject_id))
+    db.prepare('UPDATE assignments SET folder = ? WHERE id = ?').run(contentPath(db, f.subject_id, a.folder_id), a.id);
+  db.audit(user, 'folder_renamed', before, `renamed to ${n}`);
+  hub.syncAll();
+  return { ok: true };
+});
+route('DELETE', '/api/folders/:id', ({ params, user }) => {
+  const f = db.prepare('SELECT * FROM subject_folders WHERE id = ?').get(Number(params.id));
+  if (!f) throw new HttpError(404, 'Not found');
+  const where = contentPath(db, f.subject_id, f.id);
+  const fileIds = db.prepare('SELECT DISTINCT file_id FROM assignments WHERE subject_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)').all(f.subject_id, where, where.length + 1, where + '/').map((r) => r.file_id);
+  db.prepare('DELETE FROM subject_folders WHERE id = ?').run(f.id); // cascades to sub-folders and their content
+  db.audit(user, 'folder_deleted', where, `${fileIds.length} file(s) removed from the boards`);
+  pruneFiles(fileIds);
+  hub.syncAll();
+  return { ok: true };
+});
+
+// ---- content browser: what a class / section / board has, laid out like the teacher sees it
+function deliveryFor(assignmentId, boards) {
+  const st = new Map(db.prepare('SELECT board_uid, state FROM delivery WHERE assignment_id = ?').all(assignmentId).map((d) => [d.board_uid, d.state]));
+  const ready = boards.filter((b) => st.get(b.uid) === 'ready').length;
+  const failed = boards.filter((b) => st.get(b.uid) === 'failed').length;
+  return { boards: boards.length, ready, failed };
+}
+route('GET', '/api/content/tree', ({ query }) => {
+  const groupId = query.get('groupId'), classId = query.get('classId');
+  const o = subjectOwner({ groupId, classId });
+  const section = classId ? db.prepare('SELECT * FROM classes WHERE id = ?').get(Number(classId)) : null;
+  const boards = section ? boardsInScope(db, 'class', section.id) : o.type === 'group' ? boardsInScope(db, 'group', o.id) : boardsInScope(db, 'class', o.id);
+  const subjects = section ? sectionSubjects(db, section.id) : db.prepare(`SELECT * FROM subjects WHERE ${o.col} = ?`).all(o.id).sort((a, b) => byName(a.name, b.name));
+  const rows = db.prepare(`SELECT a.id, a.scope, a.scope_id scopeId, a.subject_id subjectId, a.folder_id folderId, a.created_at createdAt, a.created_by createdBy,
+      f.id fileId, f.name, f.size, f.mime FROM assignments a JOIN files f ON f.id = a.file_id WHERE a.subject_id = ? ORDER BY a.id DESC`);
+  const reaches = (a) => !section || a.scope === 'group' || (a.scope === 'class' && Number(a.scopeId) === section.id);
+  return {
+    owner: { type: o.type, id: o.id, name: o.name }, section: section ? { id: section.id, name: section.name } : null, boards: boards.length,
+    subjects: subjects.map((sub) => ({
+      id: sub.id, name: sub.name,
+      folders: db.prepare('SELECT id, parent_id parentId, name FROM subject_folders WHERE subject_id = ?').all(sub.id).sort((a, b) => byName(a.name, b.name)),
+      files: rows.all(sub.id).filter(reaches).map((a) => {
+        const targets = section ? boards : boardsInScope(db, a.scope, a.scopeId);
+        return { ...a, scopeName: scopeName(a.scope, a.scopeId), delivery: deliveryFor(a.id, targets) };
+      }),
+    })),
+  };
+});
+// Everything on one board: school content by subject (with its state there) plus the teachers' folders.
+route('GET', '/api/boards/:uid/content', ({ params }) => {
+  const b = getBoard(params.uid);
+  const c = effectiveContent(db, b);
+  const st = new Map(db.prepare('SELECT assignment_id, state, progress, error FROM delivery WHERE board_uid = ?').all(b.uid).map((d) => [d.assignment_id, d]));
+  const teachers = db.prepare('SELECT id, name FROM teachers ORDER BY name COLLATE NOCASE').all()
+    .map((t) => ({ ...t, files: teacherFilesStmt().all(t.id) })).filter((t) => t.files.length);
+  return {
+    online: hub.isOnline(b.uid), dirs: c.dirs,
+    items: c.items.map((i) => ({ assignmentId: i.assignmentId, fileId: i.fileId, name: i.name, size: i.size, mime: i.mime, folder: i.folder, assignedAt: i.assignedAt,
+      state: st.get(i.assignmentId)?.state || 'queued', progress: st.get(i.assignmentId)?.progress || 0, error: st.get(i.assignmentId)?.error || null })),
+    teachers,
+  };
 });
 
 // ---- commands (open now, message, launch app, reboot...)
