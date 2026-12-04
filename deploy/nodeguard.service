@@ -1,0 +1,17 @@
+# Alternative to Docker: plain systemd service (put Caddy or nginx in front for HTTPS).
+#   sudo cp -r server /opt/nodeguard && cd /opt/nodeguard && npm install --omit=dev
+#   sudo cp nodeguard.service /etc/systemd/system/ && sudo systemctl enable --now nodeguard
+[Unit]
+Description=NodeGuard board management server
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/nodeguard
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/server.js
+Environment=PORT=8080 HOST=127.0.0.1 NODEGUARD_DATA=/var/lib/nodeguard PUBLIC_URL=https://boards.example.com
+Restart=always
+User=nodeguard
+StateDirectory=nodeguard
+
+[Install]
+WantedBy=multi-user.target

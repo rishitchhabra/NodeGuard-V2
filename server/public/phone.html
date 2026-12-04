@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="robots" content="noindex">
+<title>Gyan Smart Class · Upload</title>
+<style>
+  :root {
+    --bg: #f3f5f7; --panel: #fff; --ink: #0f1b24; --ink-2: #334155; --muted: #5b6b7f; --line: #e2e8f0; --line-2: #cbd5e1;
+    --accent: #0f766e; --accent-ink: #fff; --accent-soft: #d5f5ef; --bad: #b91c1c; --bad-soft: #fee2e2; --ok: #15803d; --ok-soft: #dcfce7;
+    --ring: 0 0 0 3px rgba(15, 118, 110, .35);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 16px; line-height: 1.45; color-scheme: light;
+    -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0a1117; --panel: #111b23; --ink: #e6edf3; --ink-2: #c3cfdb; --muted: #93a4b7; --line: #1f2d38; --line-2: #2b3d4a;
+      --accent: #2dd4bf; --accent-ink: #042f2e; --accent-soft: #10332f; --bad: #f87171; --bad-soft: #3b1414; --ok: #4ade80; --ok-soft: #12301f;
+      --ring: 0 0 0 3px rgba(45, 212, 191, .4); color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); min-height: 100vh; }
+  .hidden { display: none !important; }
+  header { background: var(--accent); color: #fff; padding: calc(18px + env(safe-area-inset-top)) 20px 18px; }
+  @media (prefers-color-scheme: dark) { header { background: #0f3d3a; } }
+  header .t { font-size: 13px; opacity: .85; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+  header h1 { margin: 4px 0 0; font-size: 22px; letter-spacing: -.01em; }
+  header .board { margin-top: 4px; font-size: 14px; opacity: .9; }
+  main { padding: 18px 16px calc(40px + env(safe-area-inset-bottom)); max-width: 560px; margin: 0 auto; display: grid; gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px; }
+  h2 { font-size: 18px; margin: 0 0 6px; }
+  p { margin: 0 0 12px; color: var(--ink-2); }
+  .muted { color: var(--muted); }
+  .small { font-size: 14px; }
+  label { display: grid; gap: 6px; font-weight: 600; font-size: 15px; margin-bottom: 14px; }
+  select, input[type=text] { font: inherit; font-size: 17px; color: var(--ink); background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; padding: 13px 14px; min-height: 52px; width: 100%; }
+  select:focus, input:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+  .btn { font: inherit; font-weight: 600; font-size: 17px; border: 1px solid var(--line-2); background: var(--panel); color: var(--ink); border-radius: 12px; min-height: 52px;
+    padding: 12px 18px; width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 10px; cursor: pointer; transition: transform .1s, background .15s; }
+  .btn:active { transform: scale(.98); }
+  .btn:focus-visible { outline: none; box-shadow: var(--ring); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn.link { border: 0; background: none; color: var(--accent); min-height: 44px; width: auto; padding: 8px 4px; font-size: 15px; }
+  .btn.sm { min-height: 44px; font-size: 15px; padding: 8px 14px; width: auto; }
+  .btn.danger { color: var(--bad); }
+  .btn[disabled] { opacity: .55; }
+  .ico { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .between { justify-content: space-between; }
+  .error { background: var(--bad-soft); color: var(--bad); border-radius: 12px; padding: 12px 14px; font-weight: 500; }
+  .hello { display: flex; align-items: center; gap: 12px; }
+  .avatar { width: 44px; height: 44px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-weight: 700; font-size: 18px; flex: none; }
+  .uploads { display: grid; gap: 10px; margin-top: 12px; }
+  .up { display: grid; gap: 6px; font-size: 14px; }
+  .bar { height: 8px; border-radius: 6px; background: var(--line); overflow: hidden; }
+  .bar > span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .bar.done > span { background: var(--ok); }
+  .files { display: grid; gap: 0; margin: 0 -18px -18px; }
+  .file { display: grid; grid-template-columns: 44px 1fr; gap: 12px; padding: 14px 18px; border-top: 1px solid var(--line); align-items: center; }
+  .badge { width: 44px; height: 44px; border-radius: 10px; color: #fff; display: grid; place-items: center; font-size: 11px; font-weight: 800; letter-spacing: .02em; }
+  .file .name { font-weight: 600; word-break: break-word; }
+  .file .actions { grid-column: 2; display: flex; gap: 8px; margin-top: 8px; }
+  .file .actions .btn.primary { flex: 1; }
+  .empty { text-align: center; padding: 22px 6px 8px; color: var(--muted); }
+  .toast { position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); background: var(--ink); color: var(--bg); border-radius: 12px; padding: 14px 16px;
+    font-weight: 500; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); max-width: 528px; margin: 0 auto; animation: up .2s ease; }
+  .toast.bad { background: var(--bad); color: #fff; }
+  @keyframes up { from { opacity: 0; transform: translateY(10px); } }
+  .code-input { text-transform: uppercase; letter-spacing: .2em; text-align: center; font-weight: 700; }
+  .expires { font-size: 13px; opacity: .85; margin-top: 2px; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="t">Gyan Smart Class</div>
+  <h1 id="title">Upload from your phone</h1>
+  <div class="board" id="board"></div>
+</header>
+<main>
+  <div id="err" class="error hidden" role="alert"></div>
+
+  <!-- 0. no code in the link -->
+  <section id="codeStep" class="card hidden">
+    <h2>Enter the code from the board</h2>
+    <p>On the board, open <b>Gyan Smart Class</b> and tap <b>Upload from phone</b>. Type the code shown under the QR.</p>
+    <form id="codeForm">
+      <label>Code<input type="text" id="codeIn" class="code-input" autocomplete="off" autocapitalize="characters" maxlength="9" inputmode="text"></label>
+      <button class="btn primary" type="submit">Continue</button>
+    </form>
+  </section>
+
+  <!-- 1. who are you -->
+  <section id="nameStep" class="card hidden">
+    <h2>Who are you?</h2>
+    <p class="small muted">Your files are saved in your own folder, on every board in the school.</p>
+    <div id="pickWrap">
+      <label>Your name<select id="nameSel"><option value="">Choose your name…</option></select></label>
+      <button class="btn link" type="button" id="notListed">My name isn't in the list</button>
+    </div>
+    <div id="typeWrap" class="hidden">
+      <label>Type your name<input type="text" id="nameIn" autocomplete="name" maxlength="60" placeholder="e.g. Mrs Anita Sharma"></label>
+      <button class="btn link" type="button" id="backToList">Choose from the list instead</button>
+    </div>
+    <button class="btn primary" id="nameGo" type="button" style="margin-top:6px">Continue</button>
+  </section>
+
+  <!-- 2. upload + folder -->
+  <section id="mainStep" class="hidden" style="display:grid;gap:16px">
+    <div class="card">
+      <div class="row between">
+        <div class="hello"><div class="avatar" id="avatar"></div><div><div class="small muted">Signed in as</div><b id="who"></b></div></div>
+        <button class="btn link" id="notMe" type="button">Not you?</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Upload files</h2>
+      <p class="small muted" id="limits"></p>
+      <button class="btn primary" id="pick" type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M16 16l-4-4-4 4M12 12v9"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></svg>Choose files</button>
+      <input type="file" id="fileIn" multiple hidden>
+      <div class="uploads" id="uploads" aria-live="polite"></div>
+    </div>
+    <div class="card">
+      <div class="row between" style="margin-bottom:6px"><h2 style="margin:0">My folder</h2><button class="btn link" id="refresh" type="button">Refresh</button></div>
+      <p class="small muted">Tap <b>Open on board</b> to show a file on the board's screen.</p>
+      <div class="files" id="files"></div>
+    </div>
+  </section>
+</main>
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const size = (b) => (b > 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB');
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} }, del(k) { try { localStorage.removeItem(k); } catch {} } };
+
+let code = (location.pathname.split('/')[2] || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+let info = null, teacher = null, maxBytes = 500 * 1048576;
+
+function toast(msg, bad = false) {
+  document.querySelectorAll('.toast').forEach((t) => t.remove());
+  const t = document.createElement('div');
+  t.className = 'toast' + (bad ? ' bad' : ''); t.setAttribute('role', bad ? 'alert' : 'status'); t.textContent = msg;
+  document.body.append(t); setTimeout(() => t.remove(), bad ? 6000 : 3500);
+}
+function showError(msg) { $('#err').textContent = msg; $('#err').classList.toggle('hidden', !msg); }
+function show(id) { for (const s of ['codeStep', 'nameStep', 'mainStep']) $('#' + s).classList.toggle('hidden', s !== id); }
+
+async function api(method, path, body) {
+  const r = await fetch(`/api/phone/${code}${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(d.error || 'Something went wrong'); e.status = r.status; throw e; }
+  return d;
+}
+function expired(e) {
+  if (e.status === 410 || e.status === 429) {
+    showError(e.message);
+    $('#mainStep').classList.add('hidden'); $('#nameStep').classList.add('hidden');
+    $('#codeStep').classList.remove('hidden'); $('#codeIn').value = '';
+    return true;
+  }
+  return false;
+}
+
+async function start() {
+  if (!code) { show('codeStep'); return; }
+  try { info = await api('GET', ''); } catch (e) { if (!expired(e)) showError(e.message); return; }
+  showError('');
+  maxBytes = info.maxMb * 1048576;
+  $('#board').textContent = ['Board ' + info.boardId, info.className && 'Class ' + info.className, info.location].filter(Boolean).join(' · ');
+  $('#limits').textContent = `PDF, slides, documents, photos or video · up to ${info.maxMb} MB each`;
+  const sel = $('#nameSel');
+  sel.innerHTML = '<option value="">Choose your name…</option>' + info.teachers.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  const saved = Number(store.get('ng_teacher'));
+  const known = info.teachers.find((t) => t.id === saved);
+  if (known) { teacher = known; enterMain(); }
+  else { if (!info.teachers.length) typeMode(true); show('nameStep'); }
+}
+
+function typeMode(on) {
+  $('#pickWrap').classList.toggle('hidden', on); $('#typeWrap').classList.toggle('hidden', !on);
+  (on ? $('#nameIn') : $('#nameSel')).focus();
+  $('#backToList').classList.toggle('hidden', !info?.teachers.length);
+}
+$('#notListed').onclick = () => typeMode(true);
+$('#backToList').onclick = () => typeMode(false);
+$('#nameGo').onclick = async () => {
+  const typing = !$('#typeWrap').classList.contains('hidden');
+  const body = typing ? { name: $('#nameIn').value.trim() } : { teacherId: Number($('#nameSel').value) };
+  if (typing ? body.name.length < 2 : !body.teacherId) { toast(typing ? 'Please type your name' : 'Choose your name, or tap “My name isn’t in the list”', true); return; }
+  $('#nameGo').disabled = true;
+  try { teacher = await api('POST', '/teacher', body); store.set('ng_teacher', teacher.id); enterMain(); }
+  catch (e) { if (!expired(e)) toast(e.message, true); }
+  finally { $('#nameGo').disabled = false; }
+};
+$('#nameIn').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#nameGo').click(); });
+$('#notMe').onclick = () => { store.del('ng_teacher'); teacher = null; typeMode(false); show('nameStep'); };
+
+function enterMain() {
+  $('#who').textContent = teacher.name;
+  $('#avatar').textContent = teacher.name.replace(/^(mr|mrs|ms|miss|dr)\.?\s+/i, '').slice(0, 1).toUpperCase();
+  $('#title').textContent = 'Hi, ' + teacher.name.split(' ').slice(0, 2).join(' ');
+  show('mainStep'); loadFiles();
+}
+
+const TYPE_COLOR = { pdf: '#dc2626', ppt: '#ea580c', pptx: '#ea580c', doc: '#2563eb', docx: '#2563eb', txt: '#2563eb', xls: '#16a34a', xlsx: '#16a34a',
+  mp4: '#9333ea', mov: '#9333ea', mkv: '#9333ea', webm: '#9333ea', mp3: '#db2777', m4a: '#db2777', jpg: '#0891b2', jpeg: '#0891b2', png: '#0891b2', heic: '#0891b2' };
+async function loadFiles() {
+  let list;
+  try { list = await api('GET', `/files?teacher=${teacher.id}`); }
+  catch (e) { if (!expired(e)) toast(e.message, true); return; }
+  $('#files').innerHTML = list.length ? list.map((f) => {
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    return `<div class="file"><div class="badge" style="background:${TYPE_COLOR[ext] || '#475569'}">${esc(ext.slice(0, 4).toUpperCase() || 'FILE')}</div>
+      <div><div class="name">${esc(f.name)}</div><div class="small muted">${size(f.size)} · ${new Date(f.uploadedAt).toLocaleDateString([], { day: 'numeric', month: 'short' })}</div></div>
+      <div class="actions"><button class="btn primary sm" data-open="${f.id}">Open on board</button>
+      <button class="btn sm danger" data-del="${f.id}" aria-label="Delete ${esc(f.name)}">Delete</button></div></div>`;
+  }).join('') : '<div class="empty" style="border-top:1px solid var(--line);padding-bottom:22px">Your folder is empty. Upload a file above.</div>';
+  document.querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => openOnBoard(Number(b.dataset.open), b)));
+  document.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
+    const name = b.closest('.file').querySelector('.name').textContent;
+    if (!confirm(`Delete “${name}” from your folder? It will be removed from all boards.`)) return;
+    try { await api('DELETE', `/files/${b.dataset.del}?teacher=${teacher.id}`); toast('Deleted'); loadFiles(); }
+    catch (e) { if (!expired(e)) toast(e.message, true); }
+  }));
+}
+$('#refresh').onclick = loadFiles;
+
+async function openOnBoard(fileId, btn) {
+  btn.disabled = true; const label = btn.textContent; btn.textContent = 'Opening…';
+  try {
+    const r = await api('POST', '/open', { teacherId: teacher.id, fileId });
+    toast(r.online ? 'Opening on the board…' : 'The board is offline. It will open when it reconnects (within 5 min).', !r.online);
+  } catch (e) { if (!expired(e)) toast(e.message, true); }
+  finally { setTimeout(() => { btn.disabled = false; btn.textContent = label; }, 1500); }
+}
+
+$('#pick').onclick = () => $('#fileIn').click();
+$('#fileIn').onchange = () => { upload([...$('#fileIn').files]); $('#fileIn').value = ''; };
+function upload(files) {
+  let left = files.length;
+  for (const file of files) {
+    const row = document.createElement('div');
+    row.className = 'up';
+    row.innerHTML = `<div class="row between"><span style="word-break:break-word">${esc(file.name)}</span><b class="pct">0%</b></div><div class="bar"><span></span></div>`;
+    $('#uploads').prepend(row);
+    const done = (msg, ok) => { row.querySelector('.pct').textContent = msg; if (ok) row.querySelector('.bar').classList.add('done'); if (--left === 0) loadFiles(); };
+    if (file.size > maxBytes) { done('Too large', false); toast(`${file.name} is larger than ${info.maxMb} MB`, true); continue; }
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', `/api/phone/${code}/files?teacher=${teacher.id}&name=${encodeURIComponent(file.name)}`);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) { const p = Math.round((e.loaded / e.total) * 100); row.querySelector('.bar span').style.width = p + '%'; row.querySelector('.pct').textContent = p + '%'; } };
+    xhr.onload = () => {
+      if (xhr.status < 300) { done('Uploaded ✓', true); return; }
+      let m = 'Upload failed'; try { m = JSON.parse(xhr.responseText).error || m; } catch {}
+      done('Failed', false); toast(`${file.name}: ${m}`, true);
+    };
+    xhr.onerror = () => { done('Failed', false); toast(`${file.name}: no connection`, true); };
+    xhr.send(file);
+  }
+}
+
+$('#codeForm').onsubmit = (e) => {
+  e.preventDefault();
+  const c = $('#codeIn').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (c.length < 8) { toast('The code has 8 letters and numbers', true); return; }
+  history.replaceState(null, '', '/p/' + c); code = c; showError(''); start();
+};
+start();
+</script>
+</body>
+</html>

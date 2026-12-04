@@ -1,0 +1,10 @@
+node_modules/
+server/data/
+deploy/data/
+deploy/.env
+agent-android/.gradle/
+agent-android/build/
+agent-android/app/build/
+agent-android/local.properties
+*.apk
+.DS_Store
